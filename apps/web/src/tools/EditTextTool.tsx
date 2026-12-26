@@ -20,10 +20,12 @@ import {
   Italic,
   LoaderCircle,
   Minus,
+  MousePointerClick,
   PaintBucket,
   Plus,
   Redo2,
   RotateCcw,
+  Strikethrough,
   Trash2,
   Underline,
   Undo2,
@@ -36,7 +38,7 @@ import { useDocument } from '../context/DocumentContext';
 import { usePdfJs } from '../hooks/usePdfJs';
 import { applyTextEdits, type FontFamily, type TextEditPayload } from '../lib/pdf/engine';
 import { extractPageTextBlocks, type ExtractedTextBlock } from '../lib/pdf/textExtract';
-import { cssFontFamily, type TextAlign } from '../lib/pdf/textLayout';
+import { CSS_FONT_METRICS, cssFontFamily, type TextAlign } from '../lib/pdf/textLayout';
 import {
   cssFontStackForFamily,
   cssFontStackForSource,
@@ -44,6 +46,7 @@ import {
   sourceFontCssMetrics,
 } from '../lib/pdf/textFonts';
 import { listWordFonts, type WordFontFamily } from '../lib/pdf/systemFonts';
+import { FontPicker } from './FontPicker';
 import { buildOutputName, fileBaseName, formatBytes } from '../lib/files';
 import {
   ErrorBanner,
@@ -70,7 +73,9 @@ interface EditState {
   bold: boolean;
   italic: boolean;
   underline: boolean;
+  strikethrough: boolean;
   align: TextAlign;
+  lineHeightFactor: number;
   color: string;
   coverColor: string;
   deleted: boolean;
@@ -83,11 +88,11 @@ interface EditState {
 type EditMap = Record<string, EditState>;
 type PageBlocks = Record<number, ExtractedTextBlock[]>;
 
-const FONT_OPTIONS: { value: FontFamily; label: string }[] = [
-  { value: 'sans', label: 'Sans (Helvetica / Arial)' },
-  { value: 'serif', label: 'Serif (Times)' },
-  { value: 'mono', label: 'Mono (Courier)' },
-];
+const LINE_SPACING_MIN = 0.8;
+const LINE_SPACING_MAX = 3;
+const LINE_SPACING_STEP = 0.05;
+const DEFAULT_FONT_SIZE = 12;
+const DEFAULT_LINE_SPACING = 1.2;
 
 const TEXT_SWATCHES = [
   { hex: '#18191B', name: 'Tinta' },
@@ -111,13 +116,23 @@ function makeEdit(block: ExtractedTextBlock): EditState {
     bold: block.bold,
     italic: block.italic,
     underline: false,
+    strikethrough: false,
     align: block.align,
+    lineHeightFactor: block.lineHeightFactor,
     color: block.color.toUpperCase(),
     coverColor: block.coverColor.toUpperCase(),
     deleted: false,
     keepOriginalFont: true,
     systemFamily: null,
   };
+}
+
+/** Decoración CSS equivalente a subrayado y tachado para la vista previa. */
+function textDecorationFor(edit: EditState): string {
+  const decorations: string[] = [];
+  if (edit.underline) decorations.push('underline');
+  if (edit.strikethrough) decorations.push('line-through');
+  return decorations.length > 0 ? decorations.join(' ') : 'none';
 }
 
 function cloneEdits(source: EditMap): EditMap {
@@ -134,7 +149,9 @@ function sameEdit(a: EditState, b: EditState): boolean {
     a.bold === b.bold &&
     a.italic === b.italic &&
     a.underline === b.underline &&
+    a.strikethrough === b.strikethrough &&
     a.align === b.align &&
+    Math.abs(a.lineHeightFactor - b.lineHeightFactor) < 0.0005 &&
     a.color.toUpperCase() === b.color.toUpperCase() &&
     a.coverColor.toUpperCase() === b.coverColor.toUpperCase() &&
     a.deleted === b.deleted &&
@@ -169,7 +186,9 @@ function isModified(block: ExtractedTextBlock, edit: EditState | undefined): boo
     edit.bold !== block.bold ||
     edit.italic !== block.italic ||
     edit.underline ||
+    edit.strikethrough ||
     edit.align !== block.align ||
+    Math.abs(edit.lineHeightFactor - block.lineHeightFactor) > 0.005 ||
     edit.color.toUpperCase() !== block.color.toUpperCase()
   );
 }
@@ -181,15 +200,20 @@ function sourceAlignedBox(
   scale: number,
 ): { top: number; paddingTop: number; minHeight: number } {
   const baseMin = Math.max(8, block.height * scale);
-  if (!edit.keepOriginalFont || !block.sourceFont) return { top: block.y, paddingTop: 0, minHeight: baseMin };
-  const metrics = sourceFontCssMetrics(block.sourceFont);
-  const ratio = (block.lineHeightFactor - metrics.contentHeight) / 2 + metrics.ascent;
+  // La primera línea base se mantiene en su sitio aunque cambien el tamaño o el
+  // interlineado: se usan las métricas de la fuente original o, si no, las de la
+  // familia estándar (las mismas que emplea el extractor para situar el bloque).
+  const metrics =
+    edit.keepOriginalFont && block.sourceFont
+      ? sourceFontCssMetrics(block.sourceFont)
+      : CSS_FONT_METRICS[edit.family];
+  const ratio = (edit.lineHeightFactor - metrics.contentHeight) / 2 + metrics.ascent;
   const contentTop = block.firstBaselineY - ratio * edit.fontSize;
   const top = Math.min(block.y, contentTop);
   return {
     top,
     paddingTop: Math.max(0, (contentTop - top) * scale),
-    minHeight: Math.max(8, (block.y + block.height - top) * scale),
+    minHeight: Math.max(baseMin, (block.y + block.height - top) * scale),
   };
 }
 
@@ -227,7 +251,22 @@ function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, o
 
   useLayoutEffect(() => {
     resize();
-  }, [resize, edit.text, edit.fontSize, edit.family, edit.systemFamily, edit.bold, edit.italic, edit.align, edit.underline, scale, edit.coverColor, edit.keepOriginalFont]);
+  }, [
+    resize,
+    edit.text,
+    edit.fontSize,
+    edit.family,
+    edit.systemFamily,
+    edit.bold,
+    edit.italic,
+    edit.align,
+    edit.underline,
+    edit.strikethrough,
+    edit.lineHeightFactor,
+    scale,
+    edit.coverColor,
+    edit.keepOriginalFont,
+  ]);
 
   const style: CSSProperties = {
     left: `${block.x * scale}px`,
@@ -236,7 +275,7 @@ function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, o
     width: `${Math.max(12, block.width * scale + 2)}px`,
     minHeight: `${minHeight}px`,
     fontSize: `${edit.fontSize * scale}px`,
-    lineHeight: block.lineHeightFactor,
+    lineHeight: edit.lineHeightFactor,
     fontFamily: useSourceFont
       ? cssFontStackForSource(block.sourceFont, edit.family)
       : edit.systemFamily
@@ -244,7 +283,7 @@ function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, o
         : cssFontFamily(edit.family),
     fontWeight: edit.bold ? 700 : 400,
     fontStyle: edit.italic ? 'italic' : 'normal',
-    textDecoration: edit.underline ? 'underline' : 'none',
+    textDecoration: textDecorationFor(edit),
     textAlign: edit.align,
     color: edit.color,
     backgroundColor: edit.coverColor,
@@ -283,7 +322,15 @@ function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, o
   );
 }
 
-function FontSizeInput({ value, onCommit }: { value: number; onCommit: (value: number) => void }) {
+function FontSizeInput({
+  value,
+  onCommit,
+  disabled = false,
+}: {
+  value: number;
+  onCommit: (value: number) => void;
+  disabled?: boolean;
+}) {
   const [draft, setDraft] = useState(String(value));
 
   useEffect(() => {
@@ -300,6 +347,7 @@ function FontSizeInput({ value, onCommit }: { value: number; onCommit: (value: n
       inputMode="decimal"
       className="input"
       value={draft}
+      disabled={disabled}
       aria-label="Tamaño de fuente en puntos"
       onChange={(event) => setDraft(event.target.value)}
       onBlur={() => {
@@ -347,6 +395,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   const [zoom, setZoom] = useState(1);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [wordFonts, setWordFonts] = useState<WordFontFamily[]>([]);
+  const [loadingFonts, setLoadingFonts] = useState(true);
 
   const editsRef = useRef<EditMap>({});
   const activeSnapshotRef = useRef<EditMap>({});
@@ -365,9 +414,13 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   // Cargar una vez la lista de tipografías instaladas en Windows (las de Word).
   useEffect(() => {
     let cancelled = false;
-    void listWordFonts().then((fonts) => {
-      if (!cancelled) setWordFonts(fonts);
-    });
+    void listWordFonts()
+      .then((fonts) => {
+        if (!cancelled) setWordFonts(fonts);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingFonts(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -663,6 +716,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       bold: edit.bold,
       italic: edit.italic,
       underline: edit.underline,
+      strikethrough: edit.strikethrough,
       align: edit.align,
       color: edit.color,
       coverColor: edit.coverColor,
@@ -677,7 +731,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       width: block.width + 1.5,
       height: block.height,
       firstBaselineY: block.firstBaselineY,
-      lineHeightFactor: block.lineHeightFactor,
+      lineHeightFactor: edit.lineHeightFactor,
     }));
 
     await op.run(async (report) => {
@@ -716,6 +770,48 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   const stageMaxWidth = Math.round(640 * zoom);
   const zoomStep = (delta: number) => setZoom((current) => Math.max(1, Math.min(2, Math.round((current + delta) * 100) / 100)));
   const pageLabel = `${pageIndex + 1} / ${file.pageCount}`;
+
+  const hasSelection = Boolean(selectedBlock && selectedEdit);
+  const toolsDisabled = !selectedBlock || !selectedEdit || selectedEdit.deleted;
+  const displayFontSize = selectedEdit?.fontSize ?? DEFAULT_FONT_SIZE;
+  const displayLineSpacing = selectedEdit?.lineHeightFactor ?? DEFAULT_LINE_SPACING;
+  const fontPickerValue = selectedEdit
+    ? selectedEdit.keepOriginalFont
+      ? selectedBlock?.sourceFont
+        ? 'original'
+        : selectedEdit.family
+      : selectedEdit.systemFamily
+        ? `sys:${selectedEdit.systemFamily}`
+        : selectedEdit.family
+    : 'sans';
+
+  const handleFontChange = (value: string) => {
+    if (value === 'original') {
+      applyEdit((edit) => ({ ...edit, keepOriginalFont: true, systemFamily: null }));
+    } else if (value.startsWith('sys:')) {
+      const familyName = value.slice(4);
+      applyEdit((edit) => ({
+        ...edit,
+        keepOriginalFont: false,
+        systemFamily: familyName,
+        family: fontBucketForFamilyName(familyName),
+      }));
+    } else {
+      applyEdit((edit) => ({ ...edit, keepOriginalFont: false, systemFamily: null, family: value as FontFamily }));
+    }
+  };
+
+  const stepLineSpacing = (delta: number) => {
+    applyEdit((edit) => {
+      // Ajusta siempre a la rejilla de 0,05 (1.00, 1.05, …, 1.50, …, 2.00)
+      // aunque el PDF original traiga un interlineado irregular como 1.54.
+      const next = Math.round((edit.lineHeightFactor + delta) * 20) / 20;
+      return {
+        ...edit,
+        lineHeightFactor: Math.max(LINE_SPACING_MIN, Math.min(LINE_SPACING_MAX, next)),
+      };
+    });
+  };
 
   return (
     <div className="tool-page">
@@ -861,7 +957,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                             paddingTop: `${aligned.paddingTop}px`,
                             minHeight: `${aligned.minHeight}px`,
                             fontSize: `${edit.fontSize * pageScale}px`,
-                            lineHeight: block.lineHeightFactor,
+                            lineHeight: edit.lineHeightFactor,
                             fontFamily: useSourceFont
                               ? cssFontStackForSource(block.sourceFont, edit.family)
                               : edit.systemFamily
@@ -869,7 +965,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                                 : cssFontFamily(edit.family),
                             fontWeight: edit.bold ? 700 : 400,
                             fontStyle: edit.italic ? 'italic' : 'normal',
-                            textDecoration: edit.underline ? 'underline' : 'none',
+                            textDecoration: textDecorationFor(edit),
                             textAlign: edit.align,
                             color: edit.color,
                             backgroundColor: edit.coverColor,
@@ -942,218 +1038,277 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
         <aside className="tool-side text-edit-side">
           <FileContextCard file={file} />
 
-          {selectedBlock && selectedEdit ? (
-            <div className="panel tool-side-card text-format-card">
-              <div className="inspector-head">
-                <div>
-                  <span className="eyebrow">Texto seleccionado</span>
-                  <h3>{selectedEdit.deleted ? 'Texto eliminado' : 'Formato y contenido'}</h3>
-                </div>
+          <div
+            className={`panel tool-side-card text-format-card ${hasSelection ? '' : 'is-idle'}`}
+            aria-disabled={toolsDisabled || undefined}
+          >
+            <div className="inspector-head">
+              <div>
+                <span className="eyebrow">Edición de texto</span>
+                <h3>Herramientas de texto</h3>
+              </div>
+              {hasSelection ? (
                 <button
                   type="button"
                   className="icon-btn icon-btn-danger"
                   onClick={removeBlock}
-                  disabled={selectedEdit.deleted}
+                  disabled={selectedEdit?.deleted ?? false}
                   aria-label="Eliminar texto seleccionado"
                   title="Eliminar texto"
                 >
                   <Trash2 size={17} />
                 </button>
-              </div>
+              ) : null}
+            </div>
 
-              {selectedEdit.deleted ? (
-                <div className="text-deleted-state">
-                  <p>El texto original se eliminará del PDF y el hueco quedará vacío. Podrás restaurarlo antes de aplicar si cambias de opinión.</p>
-                  <div className="text-deleted-actions">
-                    <Button variant="secondary" size="sm" icon={<RotateCcw size={15} />} onClick={restoreBlock}>
-                      Restaurar texto
-                    </Button>
-                    <Button variant="ghost" size="sm" onClick={clearSelection}>
-                      Cerrar
-                    </Button>
+            {hasSelection && selectedEdit?.deleted ? (
+              <div className="text-deleted-state">
+                <p>El texto original se eliminará del PDF y el hueco quedará vacío. Podrás restaurarlo antes de aplicar si cambias de opinión.</p>
+                <div className="text-deleted-actions">
+                  <Button variant="secondary" size="sm" icon={<RotateCcw size={15} />} onClick={restoreBlock}>
+                    Restaurar texto
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={clearSelection}>
+                    Cerrar
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {hasSelection && selectedEdit ? (
+                  <div className="text-format-target" title={selectedEdit.text}>
+                    <span>Texto seleccionado</span>
+                    <strong>{selectedEdit.text.trim() ? `«${snippet(selectedEdit.text, 68)}»` : 'Sin texto'}</strong>
+                  </div>
+                ) : (
+                  <div className="text-format-idle" role="status">
+                    <span className="text-format-idle-icon" aria-hidden="true">
+                      <MousePointerClick size={18} />
+                    </span>
+                    <div>
+                      <strong>Haz clic en un texto de la página</strong>
+                      <span>Escríbelo de nuevo y dale formato como en Word. Pulsa <kbd>Esc</kbd> para terminar.</span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="format-toolbar" role="toolbar" aria-label="Formato del texto">
+                  <div className="format-group" role="group" aria-label="Estilo de letra">
+                    <button type="button" className={`format-btn ${selectedEdit?.bold ? 'is-active' : ''}`} onClick={() => applyEdit((edit) => ({ ...edit, bold: !edit.bold }))} aria-pressed={selectedEdit?.bold ?? false} aria-label="Negrita" title="Negrita" disabled={toolsDisabled}>
+                      <Bold size={18} />
+                    </button>
+                    <button type="button" className={`format-btn ${selectedEdit?.italic ? 'is-active' : ''}`} onClick={() => applyEdit((edit) => ({ ...edit, italic: !edit.italic }))} aria-pressed={selectedEdit?.italic ?? false} aria-label="Cursiva" title="Cursiva" disabled={toolsDisabled}>
+                      <Italic size={18} />
+                    </button>
+                    <button type="button" className={`format-btn ${selectedEdit?.underline ? 'is-active' : ''}`} onClick={() => applyEdit((edit) => ({ ...edit, underline: !edit.underline }))} aria-pressed={selectedEdit?.underline ?? false} aria-label="Subrayado" title="Subrayado" disabled={toolsDisabled}>
+                      <Underline size={18} />
+                    </button>
+                    <button type="button" className={`format-btn ${selectedEdit?.strikethrough ? 'is-active' : ''}`} onClick={() => applyEdit((edit) => ({ ...edit, strikethrough: !edit.strikethrough }))} aria-pressed={selectedEdit?.strikethrough ?? false} aria-label="Tachado" title="Tachado" disabled={toolsDisabled}>
+                      <Strikethrough size={18} />
+                    </button>
+                  </div>
+                  <div className="format-group" role="group" aria-label="Alineación">
+                    {(
+                      [
+                        { id: 'left', label: 'Alinear a la izquierda', icon: <AlignLeft size={18} /> },
+                        { id: 'center', label: 'Centrar', icon: <AlignCenter size={18} /> },
+                        { id: 'right', label: 'Alinear a la derecha', icon: <AlignRight size={18} /> },
+                      ] as { id: TextAlign; label: string; icon: ReactNode }[]
+                    ).map((option) => (
+                      <button
+                        key={option.id}
+                        type="button"
+                        className={`format-btn ${selectedEdit?.align === option.id ? 'is-active' : ''}`}
+                        onClick={() => applyEdit((edit) => ({ ...edit, align: option.id }))}
+                        aria-pressed={selectedEdit?.align === option.id}
+                        aria-label={option.label}
+                        title={option.label}
+                        disabled={toolsDisabled}
+                      >
+                        {option.icon}
+                      </button>
+                    ))}
                   </div>
                 </div>
-              ) : (
-                <>
-                  <div className="format-toolbar" role="toolbar" aria-label="Formato del texto">
-                    <div className="format-group" role="group" aria-label="Estilo">
-                      <button type="button" className={`format-btn ${selectedEdit.bold ? 'is-active' : ''}`} onClick={() => applyEdit((edit) => ({ ...edit, bold: !edit.bold }))} aria-pressed={selectedEdit.bold} aria-label="Negrita" title="Negrita">
-                        <Bold size={16} />
-                      </button>
-                      <button type="button" className={`format-btn ${selectedEdit.italic ? 'is-active' : ''}`} onClick={() => applyEdit((edit) => ({ ...edit, italic: !edit.italic }))} aria-pressed={selectedEdit.italic} aria-label="Cursiva" title="Cursiva">
-                        <Italic size={16} />
-                      </button>
-                      <button type="button" className={`format-btn ${selectedEdit.underline ? 'is-active' : ''}`} onClick={() => applyEdit((edit) => ({ ...edit, underline: !edit.underline }))} aria-pressed={selectedEdit.underline} aria-label="Subrayado" title="Subrayado">
-                        <Underline size={16} />
-                      </button>
-                    </div>
-                    <div className="format-group" role="group" aria-label="Alineación">
-                      {(
-                        [
-                          { id: 'left', label: 'Alinear a la izquierda', icon: <AlignLeft size={16} /> },
-                          { id: 'center', label: 'Centrar', icon: <AlignCenter size={16} /> },
-                          { id: 'right', label: 'Alinear a la derecha', icon: <AlignRight size={16} /> },
-                        ] as { id: TextAlign; label: string; icon: ReactNode }[]
-                      ).map((option) => (
-                        <button
-                          key={option.id}
-                          type="button"
-                          className={`format-btn ${selectedEdit.align === option.id ? 'is-active' : ''}`}
-                          onClick={() => applyEdit((edit) => ({ ...edit, align: option.id }))}
-                          aria-pressed={selectedEdit.align === option.id}
-                          aria-label={option.label}
-                          title={option.label}
-                        >
-                          {option.icon}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
 
-                  <div className="field-row">
-                    <div className="field">
-                      <label className="field-label" htmlFor="text-font-family">Tipografía</label>
-                      <select
-                        id="text-font-family"
-                        className="select"
-                        value={
-                          selectedEdit.keepOriginalFont
-                            ? selectedBlock.sourceFont
-                              ? 'original'
-                              : selectedEdit.family
-                            : selectedEdit.systemFamily
-                              ? `sys:${selectedEdit.systemFamily}`
-                              : selectedEdit.family
-                        }
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          if (value === 'original') {
-                            applyEdit((edit) => ({ ...edit, keepOriginalFont: true, systemFamily: null }));
-                          } else if (value.startsWith('sys:')) {
-                            const familyName = value.slice(4);
-                            applyEdit((edit) => ({
-                              ...edit,
-                              keepOriginalFont: false,
-                              systemFamily: familyName,
-                              family: fontBucketForFamilyName(familyName),
-                            }));
-                          } else {
-                            applyEdit((edit) => ({ ...edit, keepOriginalFont: false, systemFamily: null, family: value as FontFamily }));
-                          }
-                        }}
-                      >
-                        {selectedBlock.sourceFont ? (
-                          <option value="original">Original ({selectedBlock.sourceFont.displayName})</option>
-                        ) : null}
-                        {wordFonts.length > 0 ? (
-                          <optgroup label="Tipografías de Word">
-                            {wordFonts.map((font) => (
-                              <option key={font.family} value={`sys:${font.family}`}>{font.family}</option>
-                            ))}
-                          </optgroup>
-                        ) : null}
-                        <optgroup label="Estándar PDF">
-                          {FONT_OPTIONS.map((option) => (
-                            <option key={option.value} value={option.value}>{option.label}</option>
-                          ))}
-                        </optgroup>
-                      </select>
-                      {selectedEdit.systemFamily ? (
-                        <p className="field-hint">
-                          Tipografía de Word: {selectedEdit.systemFamily}. Se incrusta en el PDF al aplicar; negrita y cursiva usan la variante instalada más cercana.
-                        </p>
-                      ) : selectedBlock.sourceFont ? (
-                        <p className="field-hint">
-                          {selectedEdit.keepOriginalFont
-                            ? `Tipografía original detectada: ${selectedBlock.sourceFont.displayName}. Se conserva al aplicar (o una equivalente métrica si el PDF no incluye todos los caracteres).`
-                            : `Se usará la fuente estándar PDF seleccionada en lugar de la original (${selectedBlock.sourceFont.displayName}).`}
-                        </p>
-                      ) : null}
-                    </div>
-                    <div className="field">
-                      <label className="field-label" htmlFor="text-font-size">
-                        Tamaño <span className="field-value">{selectedEdit.fontSize} pt</span>
-                      </label>
-                      <div className="size-stepper">
-                        <button type="button" className="size-btn" onClick={() => applyEdit((edit) => ({ ...edit, fontSize: Math.max(4, Math.round((edit.fontSize - 1) * 2) / 2) }))} aria-label="Reducir tamaño" disabled={selectedEdit.fontSize <= 4}>
-                          <Minus size={14} />
-                        </button>
-                        <FontSizeInput
-                          value={selectedEdit.fontSize}
-                          onCommit={(value) => applyEdit((edit) => ({ ...edit, fontSize: value }))}
-                        />
-                        <button type="button" className="size-btn" onClick={() => applyEdit((edit) => ({ ...edit, fontSize: Math.min(200, Math.round((edit.fontSize + 1) * 2) / 2) }))} aria-label="Aumentar tamaño" disabled={selectedEdit.fontSize >= 200}>
-                          <Plus size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="text-font-family">Tipografía</label>
+                  <FontPicker
+                    id="text-font-family"
+                    value={fontPickerValue}
+                    disabled={toolsDisabled}
+                    loading={loadingFonts}
+                    sourceFontLabel={selectedBlock?.sourceFont?.displayName ?? null}
+                    sourceFontPreviewCss={
+                      selectedBlock?.sourceFont
+                        ? cssFontStackForSource(selectedBlock.sourceFont, selectedBlock.family)
+                        : undefined
+                    }
+                    wordFonts={wordFonts}
+                    onChange={handleFontChange}
+                  />
+                  {selectedEdit?.systemFamily ? (
+                    <p className="field-hint">
+                      Tipografía de Word: {selectedEdit.systemFamily}. Se incrusta en el PDF al aplicar; negrita y cursiva usan la variante instalada más cercana.
+                    </p>
+                  ) : selectedBlock?.sourceFont && selectedEdit ? (
+                    <p className="field-hint">
+                      {selectedEdit.keepOriginalFont
+                        ? `Tipografía original detectada: ${selectedBlock.sourceFont.displayName}. Se conserva al aplicar (o una equivalente métrica si el PDF no incluye todos los caracteres).`
+                        : `Se usará la fuente estándar PDF seleccionada en lugar de la original (${selectedBlock.sourceFont.displayName}).`}
+                    </p>
+                  ) : null}
+                </div>
 
+                <div className="field-row text-format-measures">
                   <div className="field">
-                    <span className="field-label">Color del texto</span>
-                    <div className="swatches" role="group" aria-label="Color del texto">
-                      {TEXT_SWATCHES.map((swatch) => (
+                    <label className="field-label" htmlFor="text-font-size">
+                      Tamaño <span className="field-value">{displayFontSize} pt</span>
+                    </label>
+                    <div className="size-stepper">
+                      <button
+                        type="button"
+                        className="size-btn"
+                        onClick={() => applyEdit((edit) => ({ ...edit, fontSize: Math.max(4, Math.round((edit.fontSize - 1) * 2) / 2) }))}
+                        aria-label="Reducir tamaño"
+                        title="Reducir tamaño"
+                        disabled={toolsDisabled || displayFontSize <= 4}
+                      >
+                        <Minus size={14} />
+                      </button>
+                      <FontSizeInput
+                        value={displayFontSize}
+                        disabled={toolsDisabled}
+                        onCommit={(value) => applyEdit((edit) => ({ ...edit, fontSize: value }))}
+                      />
+                      <button
+                        type="button"
+                        className="size-btn"
+                        onClick={() => applyEdit((edit) => ({ ...edit, fontSize: Math.min(200, Math.round((edit.fontSize + 1) * 2) / 2) }))}
+                        aria-label="Aumentar tamaño"
+                        title="Aumentar tamaño"
+                        disabled={toolsDisabled || displayFontSize >= 200}
+                      >
+                        <Plus size={14} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="field">
+                    <span className="field-label" id="text-line-spacing-label">
+                      Interlineado <span className="field-value">{displayLineSpacing.toFixed(2)}</span>
+                    </span>
+                    <div className="size-stepper" role="group" aria-labelledby="text-line-spacing-label">
+                      <button
+                        type="button"
+                        className="size-btn"
+                        onClick={() => stepLineSpacing(-LINE_SPACING_STEP)}
+                        aria-label="Reducir interlineado"
+                        title="Reducir interlineado"
+                        disabled={toolsDisabled || displayLineSpacing <= LINE_SPACING_MIN + 0.001}
+                      >
+                        <Minus size={14} />
+                      </button>
+                      <span className="size-value" aria-live="polite">
+                        {displayLineSpacing.toFixed(2)}
+                      </span>
+                      <button
+                        type="button"
+                        className="size-btn"
+                        onClick={() => stepLineSpacing(LINE_SPACING_STEP)}
+                        aria-label="Aumentar interlineado"
+                        title="Aumentar interlineado"
+                        disabled={toolsDisabled || displayLineSpacing >= LINE_SPACING_MAX - 0.001}
+                      >
+                        <Plus size={14} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="field">
+                  <span className="field-label">Color del texto</span>
+                  <div className="swatches" role="group" aria-label="Color del texto">
+                    {TEXT_SWATCHES.map((swatch) => {
+                      const selected = selectedEdit?.color.toUpperCase() === swatch.hex;
+                      return (
                         <button
                           key={swatch.hex}
                           type="button"
-                          className={`swatch ${selectedEdit.color.toUpperCase() === swatch.hex ? 'is-selected' : ''} ${swatch.hex === '#FFFFFF' ? 'swatch-light' : ''}`}
+                          className={`swatch ${selected ? 'is-selected' : ''} ${swatch.hex === '#FFFFFF' ? 'swatch-light' : ''}`}
                           style={{ backgroundColor: swatch.hex }}
                           onClick={() => applyEdit((edit) => ({ ...edit, color: swatch.hex }))}
                           aria-label={`Color ${swatch.name}`}
-                          aria-pressed={selectedEdit.color.toUpperCase() === swatch.hex}
+                          aria-pressed={selected}
                           title={swatch.name}
+                          disabled={toolsDisabled}
                         >
-                          {selectedEdit.color.toUpperCase() === swatch.hex ? <Check size={13} aria-hidden="true" /> : null}
+                          {selected ? <Check size={13} aria-hidden="true" /> : null}
                         </button>
-                      ))}
-                      <input
-                        type="color"
-                        className="swatch-color"
-                        value={selectedEdit.color}
-                        onChange={(event) => applyEdit((edit) => ({ ...edit, color: event.target.value.toUpperCase() }))}
-                        aria-label="Color de texto personalizado"
-                      />
-                    </div>
+                      );
+                    })}
+                    <input
+                      type="color"
+                      className="swatch-color"
+                      value={selectedEdit?.color ?? '#18191B'}
+                      disabled={toolsDisabled}
+                      onChange={(event) => applyEdit((edit) => ({ ...edit, color: event.target.value.toUpperCase() }))}
+                      aria-label="Color de texto personalizado"
+                    />
                   </div>
+                </div>
 
-                  <div className="field">
-                    <span className="field-label">
-                      <span>Fondo que tapa el texto original</span>
-                      <PaintBucket size={14} aria-hidden="true" />
-                    </span>
-                    <div className="swatches" role="group" aria-label="Color de fondo">
-                      {COVER_SWATCHES.map((swatch) => (
+                <div className="field">
+                  <span className="field-label">
+                    <span>Fondo que tapa el texto original</span>
+                    <PaintBucket size={14} aria-hidden="true" />
+                  </span>
+                  <div className="swatches" role="group" aria-label="Color de fondo">
+                    {COVER_SWATCHES.map((swatch) => {
+                      const selected = selectedEdit?.coverColor.toUpperCase() === swatch.hex;
+                      return (
                         <button
                           key={swatch.hex}
                           type="button"
-                          className={`swatch ${selectedEdit.coverColor.toUpperCase() === swatch.hex ? 'is-selected' : ''}`}
+                          className={`swatch ${selected ? 'is-selected' : ''}`}
                           style={{ backgroundColor: swatch.hex }}
                           onClick={() => applyEdit((edit) => ({ ...edit, coverColor: swatch.hex }))}
                           aria-label={`Fondo ${swatch.name}`}
-                          aria-pressed={selectedEdit.coverColor.toUpperCase() === swatch.hex}
+                          aria-pressed={selected}
                           title={`Fondo ${swatch.name}`}
+                          disabled={toolsDisabled}
                         />
-                      ))}
-                      <input
-                        type="color"
-                        className="swatch-color"
-                        value={selectedEdit.coverColor}
-                        onChange={(event) => applyEdit((edit) => ({ ...edit, coverColor: event.target.value.toUpperCase() }))}
-                        aria-label="Color de fondo personalizado"
-                      />
-                      <button type="button" className="chip-btn" onClick={() => applyEdit((edit) => ({ ...edit, coverColor: selectedBlock.coverColor.toUpperCase() }))} title="Volver al fondo detectado automáticamente">
-                        Detectado
-                      </button>
-                    </div>
-                    <p className="field-hint">Se detectó automáticamente ({selectedBlock.coverColor}). Cámbialo si el texto está sobre una imagen o degradado.</p>
+                      );
+                    })}
+                    <input
+                      type="color"
+                      className="swatch-color"
+                      value={selectedEdit?.coverColor ?? '#FFFFFF'}
+                      disabled={toolsDisabled}
+                      onChange={(event) => applyEdit((edit) => ({ ...edit, coverColor: event.target.value.toUpperCase() }))}
+                      aria-label="Color de fondo personalizado"
+                    />
+                    <button
+                      type="button"
+                      className="chip-btn"
+                      onClick={() => applyEdit((edit) => ({ ...edit, coverColor: selectedBlock ? selectedBlock.coverColor.toUpperCase() : edit.coverColor }))}
+                      title="Volver al fondo detectado automáticamente"
+                      disabled={toolsDisabled}
+                    >
+                      Detectado
+                    </button>
                   </div>
-
-                  {!selectedBlock.sourceFont &&
-                  !selectedEdit.systemFamily &&
-                  (selectedBlock.family !== selectedEdit.family || selectedBlock.bold !== selectedEdit.bold || selectedBlock.italic !== selectedEdit.italic) ? (
-                    <p className="field-hint">La fuente original se sustituirá por la fuente estándar PDF seleccionada; las métricas pueden variar ligeramente.</p>
+                  {selectedBlock ? (
+                    <p className="field-hint">Se detectó automáticamente ({selectedBlock.coverColor}). Cámbialo si el texto está sobre una imagen o degradado.</p>
                   ) : null}
+                </div>
 
+                {selectedBlock && selectedEdit && !selectedBlock.sourceFont &&
+                !selectedEdit.systemFamily &&
+                (selectedBlock.family !== selectedEdit.family || selectedBlock.bold !== selectedEdit.bold || selectedBlock.italic !== selectedEdit.italic) ? (
+                  <p className="field-hint">La fuente original se sustituirá por la fuente estándar PDF seleccionada; las métricas pueden variar ligeramente.</p>
+                ) : null}
+
+                {hasSelection && selectedBlock ? (
                   <div className="format-actions">
                     <Button variant="ghost" size="sm" icon={<RotateCcw size={15} />} onClick={resetBlock} disabled={!edits[selectedBlock.id]}>
                       Restablecer bloque
@@ -1162,21 +1317,10 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                       Terminar edición
                     </Button>
                   </div>
-                </>
-              )}
-            </div>
-          ) : (
-            <div className="panel tool-side-card">
-              <span className="eyebrow">Cómo se usa</span>
-              <h3>Edita como en un procesador de textos</h3>
-              <ol className="step-list">
-                <li><span>1</span> Haz clic sobre cualquier texto de la página: se convertirá en un cuadro editable con el cursor.</li>
-                <li><span>2</span> Escribe, borra o pega texto con normalidad. El bloque se ajusta al ancho original y baja de línea solo.</li>
-                <li><span>3</span> Selecciona el bloque y cambia negrita, cursiva, subrayado, fuente, tamaño, color, alineación o fondo.</li>
-                <li><span>4</span> Pulsa <strong>Aplicar cambios al PDF</strong> para descargar el documento con los textos redibujados.</li>
-              </ol>
-            </div>
-          )}
+                ) : null}
+              </>
+            )}
+          </div>
 
           <details className="panel text-blocks-card" open>
             <summary>
@@ -1210,17 +1354,6 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
               )}
             </div>
           </details>
-
-          <div className="panel tool-side-card text-info-card">
-            <span className="eyebrow">Sin sorpresas</span>
-            <h3>Maquetación fija, edición real</h3>
-            <p>
-              PDF no es un documento de texto fluido: cada bloque se reescribe en su sitio y se ajusta a su ancho original, sin mover el resto de la página. Si añades líneas, el bloque crece hacia abajo y puede tapar el contenido inferior; en ese caso añade una página en blanco con <strong>Organizar páginas</strong> o coloca un texto nuevo con <strong>Añadir texto</strong>.
-            </p>
-            <p className="field-hint">
-              El texto original que sustituyes o eliminas se quita del contenido del PDF; si está dentro de una imagen o de una página girada, se tapa con el color de fondo. Al aplicar se conserva la tipografía original del bloque: se reincrusta la del PDF o se usa la misma fuente instalada en Windows/Word (Arial, Calibri, Aptos, Georgia…) o, si no está, su equivalente métrica (Carlito ≈ Calibri, Caladea ≈ Cambria, Liberation Sans ≈ Arial; para Times o Courier, las estándar equivalentes). Las fuentes no admiten emojis: se sustituirán por «?».
-            </p>
-          </div>
         </aside>
       </div>
     </div>

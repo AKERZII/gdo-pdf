@@ -651,6 +651,8 @@ export interface TextEditPayload {
   bold: boolean;
   italic: boolean;
   underline: boolean;
+  /** Tachado: línea horizontal a media altura de las letras. */
+  strikethrough?: boolean;
   align: TextAlign;
   color: string;
   coverColor: string;
@@ -843,9 +845,12 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
       await ensureFontkit();
       const embedded = await doc.embedFont(fontBytes, {
         subset: false,
-        // Sin ligaduras ni sustituciones contextuales: cada carácter usa su glifo
-        // directo y el texto sigue siendo seleccionable/buscable con fidelidad.
-        features: { liga: false, clig: false, dlig: false, calt: false },
+        // Sin ligaduras, sustituciones contextuales ni ccmp: cada carácter usa su
+        // glifo directo (la «ó» precompuesta de su cmap) y el texto sigue siendo
+        // seleccionable/buscable. Con ccmp activo, fontkit descompone «ó» en «o» +
+        // acento combinante y, en fuentes subseteadas por HarfBuzz, no logra
+        // recomponerla: el acento se perdía al dibujar y al extraer el texto.
+        features: { liga: false, clig: false, dlig: false, calt: false, ccmp: false, rlig: false, locl: false },
       });
       fonts.set(cacheKey, embedded);
       return embedded;
@@ -1024,7 +1029,7 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
         x: edit.x,
         width: edit.width,
         firstBaselineY: edit.firstBaselineY,
-        lineHeightFactor: edit.lineHeightFactor,
+        lineHeightFactor: Math.max(0.5, Math.min(4, Number.isFinite(edit.lineHeightFactor) ? edit.lineHeightFactor : 1.2)),
       });
 
       top = Math.min(top, layout.top - pad);
@@ -1057,6 +1062,19 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
             {
               x: line.x / geometry.width,
               y: (line.baselineY + safeSize * 0.11) / geometry.height,
+              width: line.width / geometry.width,
+              height: thickness / geometry.height,
+            },
+            color,
+          );
+        }
+        if (edit.strikethrough && line.text.trim()) {
+          // Media altura de las minúsculas: ~0,3 em por encima de la línea base.
+          drawVisualRect(
+            page,
+            {
+              x: line.x / geometry.width,
+              y: (line.baselineY - safeSize * 0.3) / geometry.height,
               width: line.width / geometry.width,
               height: thickness / geometry.height,
             },
