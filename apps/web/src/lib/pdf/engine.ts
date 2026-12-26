@@ -2,7 +2,10 @@ import {
   PDFDocument,
   PDFName,
   StandardFonts,
+  concatTransformationMatrix,
   degrees,
+  popGraphicsState,
+  pushGraphicsState,
   rgb,
   type PDFFont,
   type PDFImage,
@@ -252,6 +255,65 @@ function drawVisualRect(
       break;
     default:
       page.drawRectangle({ x: vx, y: h - (vyTop + rh), width: rw, height: rh, color, opacity });
+  }
+}
+
+/**
+ * Dibuja una imagen en un rectángulo visual (puntos, desde la esquina superior
+ * izquierda) con giro horario de 0/90/180/270 y opacidad. Se calcula la matriz
+ * afín del cuadrado unitario de la imagen muestreando tres puntos y
+ * traduciéndolos a coordenadas PDF reales, así que también funciona en páginas
+ * con /Rotate.
+ */
+function drawVisualImage(
+  page: PDFPage,
+  image: PDFImage,
+  rect: { x: number; y: number; width: number; height: number },
+  rotation: 0 | 90 | 180 | 270,
+  opacity: number,
+): void {
+  const quarterTurn = rotation === 90 || rotation === 270;
+  const unrotatedWidth = quarterTurn ? rect.height : rect.width;
+  const unrotatedHeight = quarterTurn ? rect.width : rect.height;
+  const centerX = rect.x + rect.width / 2;
+  const centerY = rect.y + rect.height / 2;
+  const mapCorner = (s: number, t: number) => {
+    // (s, t) en el cuadrado de la imagen: s de izquierda a derecha, t de abajo a arriba.
+    const dx0 = (s - 0.5) * unrotatedWidth;
+    const dy0 = (0.5 - t) * unrotatedHeight;
+    let dx = dx0;
+    let dy = dy0;
+    if (rotation === 90) {
+      dx = -dy0;
+      dy = dx0;
+    } else if (rotation === 180) {
+      dx = -dx0;
+      dy = -dy0;
+    } else if (rotation === 270) {
+      dx = dy0;
+      dy = -dx0;
+    }
+    return mapVisualPointToPdf(page, centerX + dx, centerY + dy);
+  };
+  const origin = mapCorner(0, 0);
+  const right = mapCorner(1, 0);
+  const top = mapCorner(0, 1);
+  const safeOpacity = Math.max(0, Math.min(1, opacity));
+  page.pushOperators(
+    pushGraphicsState(),
+    concatTransformationMatrix(
+      right.x - origin.x,
+      right.y - origin.y,
+      top.x - origin.x,
+      top.y - origin.y,
+      origin.x,
+      origin.y,
+    ),
+  );
+  try {
+    page.drawImage(image, { x: 0, y: 0, width: 1, height: 1, opacity: safeOpacity });
+  } finally {
+    page.pushOperators(popGraphicsState());
   }
 }
 
@@ -636,6 +698,59 @@ export async function signPdfWithImage(
     height: Math.min(1, input.rect.height),
   };
   drawImageInVisualRect(page, image, clamped);
+  return saveStamped(doc);
+}
+
+/* ------------------------------------------------------------------ */
+/* Imágenes insertadas en páginas                                      */
+/* ------------------------------------------------------------------ */
+
+export interface ImageOverlayItem {
+  pageIndex: number;
+  /** Rectángulo normalizado (0–1) desde la esquina superior izquierda visual. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Bytes originales de la imagen (PNG o JPEG). */
+  bytes: Uint8Array;
+  mime: 'image/png' | 'image/jpeg';
+  /** Giro horario en grados: 0, 90, 180 o 270. */
+  rotation?: number;
+  /** Opacidad entre 0 y 1. */
+  opacity?: number;
+}
+
+/**
+ * Incrusta imágenes (PNG/JPEG) encima del contenido de la página, en el orden
+ * recibido. Cada imagen se dibuja en su rectángulo visual con giro y opacidad,
+ * sin aplanar ni modificar el resto de la página.
+ */
+export async function addImageOverlays(bytes: Uint8Array, items: ImageOverlayItem[]): Promise<Uint8Array> {
+  const usable = items.filter((item) => item.bytes.byteLength > 0 && item.width > 0 && item.height > 0);
+  if (usable.length === 0) throw new Error('No hay imágenes que insertar.');
+  const doc = await loadPdfDocument(bytes);
+  const pages = doc.getPages();
+  for (const item of usable) {
+    const page = pages[item.pageIndex];
+    if (!page) continue;
+    let image: PDFImage;
+    try {
+      image = item.mime === 'image/jpeg' ? await doc.embedJpg(item.bytes) : await doc.embedPng(item.bytes);
+    } catch {
+      throw new Error('No se pudo leer una de las imágenes insertadas. Prueba a convertirla a PNG o JPG.');
+    }
+    const { width: vw, height: vh } = visualGeometry(page);
+    const rect = {
+      x: Math.max(0, item.x) * vw,
+      y: Math.max(0, item.y) * vh,
+      width: Math.min(1, Math.max(0, item.width)) * vw,
+      height: Math.min(1, Math.max(0, item.height)) * vh,
+    };
+    const rotation = ((Math.round((item.rotation ?? 0) / 90) * 90) % 360 + 360) % 360;
+    const quarter: 0 | 90 | 180 | 270 = rotation === 90 ? 90 : rotation === 180 ? 180 : rotation === 270 ? 270 : 0;
+    drawVisualImage(page, image, rect, quarter, item.opacity ?? 1);
+  }
   return saveStamped(doc);
 }
 

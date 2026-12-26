@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
 import {
@@ -17,6 +18,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FilePenLine,
+  ImagePlus,
   Italic,
   LoaderCircle,
   Minus,
@@ -36,7 +38,13 @@ import { FileDropzone } from '../components/FileDropzone';
 import { PdfPageCanvas } from '../components/PdfPageCanvas';
 import { useDocument } from '../context/DocumentContext';
 import { usePdfJs } from '../hooks/usePdfJs';
-import { applyTextEdits, type FontFamily, type TextEditPayload } from '../lib/pdf/engine';
+import {
+  addImageOverlays,
+  applyTextEdits,
+  type FontFamily,
+  type ImageOverlayItem,
+  type TextEditPayload,
+} from '../lib/pdf/engine';
 import { extractPageTextBlocks, type ExtractedTextBlock } from '../lib/pdf/textExtract';
 import { CSS_FONT_METRICS, cssFontFamily, type TextAlign } from '../lib/pdf/textLayout';
 import {
@@ -47,7 +55,25 @@ import {
 } from '../lib/pdf/textFonts';
 import { listWordFonts, type WordFontFamily } from '../lib/pdf/systemFonts';
 import { FontPicker } from './FontPicker';
-import { buildOutputName, fileBaseName, formatBytes } from '../lib/files';
+import { ImageInspectorCard } from './ImageInspectorCard';
+import {
+  IMAGE_ACCEPT,
+  clamp,
+  cloneImages,
+  duplicateImageRect,
+  initialImageRect,
+  moveImageRect,
+  prepareImageFile,
+  resizeImageRect,
+  resizeImageToHeight,
+  resizeImageToWidth,
+  rotateImageQuarter,
+  type ImageHandle,
+  type ImageLayer,
+  type ImageRect,
+  type InsertedImage,
+} from './imageObject';
+import { buildOutputName, fileBaseName, formatBytes, newId } from '../lib/files';
 import {
   ErrorBanner,
   FileContextCard,
@@ -61,7 +87,7 @@ import {
 const EDIT_META = {
   category: 'Editar',
   title: 'Editar texto',
-  description: 'Haz clic sobre cualquier texto del PDF para reescribirlo y darle formato, como en un procesador de textos.',
+  description: 'Haz clic sobre cualquier texto del PDF para reescribirlo y darle formato, o inserta imágenes y colócalas sobre la página, como en un procesador de textos.',
   icon: <FilePenLine size={26} />,
   tint: 'blue',
 } as const;
@@ -87,6 +113,12 @@ interface EditState {
 
 type EditMap = Record<string, EditState>;
 type PageBlocks = Record<number, ExtractedTextBlock[]>;
+
+/** Estado que guarda el historial (deshacer/rehacer): textos + imágenes. */
+interface WorkspaceSnapshot {
+  edits: EditMap;
+  images: InsertedImage[];
+}
 
 const LINE_SPACING_MIN = 0.8;
 const LINE_SPACING_MAX = 3;
@@ -167,6 +199,41 @@ function editsEqual(a: EditMap, b: EditMap): boolean {
     const other = b[key];
     return Boolean(other) && sameEdit(a[key]!, other!);
   });
+}
+
+function cloneSnapshot(snapshot: WorkspaceSnapshot): WorkspaceSnapshot {
+  return { edits: cloneEdits(snapshot.edits), images: cloneImages(snapshot.images) };
+}
+
+function sameRect(a: ImageRect, b: ImageRect): boolean {
+  return (
+    Math.abs(a.x - b.x) < 0.00001 &&
+    Math.abs(a.y - b.y) < 0.00001 &&
+    Math.abs(a.width - b.width) < 0.00001 &&
+    Math.abs(a.height - b.height) < 0.00001
+  );
+}
+
+function imagesEqual(a: InsertedImage[], b: InsertedImage[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((image, index) => {
+    const other = b[index]!;
+    return (
+      image.id === other.id &&
+      image.pageIndex === other.pageIndex &&
+      image.name === other.name &&
+      image.rotation === other.rotation &&
+      Math.abs(image.opacity - other.opacity) < 0.00001 &&
+      image.layer === other.layer &&
+      image.bytes === other.bytes &&
+      image.url === other.url &&
+      sameRect(image, other)
+    );
+  });
+}
+
+function sameSnapshot(a: WorkspaceSnapshot, b: WorkspaceSnapshot): boolean {
+  return editsEqual(a.edits, b.edits) && imagesEqual(a.images, b.images);
 }
 
 function isModified(block: ExtractedTextBlock, edit: EditState | undefined): boolean {
@@ -387,24 +454,43 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   const [loadingPage, setLoadingPage] = useState(true);
   const [extractError, setExtractError] = useState<string | null>(null);
   const [edits, setEdits] = useState<EditMap>({});
-  const [past, setPast] = useState<EditMap[]>([]);
-  const [future, setFuture] = useState<EditMap[]>([]);
+  const [images, setImages] = useState<InsertedImage[]>([]);
+  const [past, setPast] = useState<WorkspaceSnapshot[]>([]);
+  const [future, setFuture] = useState<WorkspaceSnapshot[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedImageId, setSelectedImageId] = useState<string | null>(null);
+  const [draggingImageId, setDraggingImageId] = useState<string | null>(null);
   const [resetToken, setResetToken] = useState(0);
   const [stageWidth, setStageWidth] = useState(0);
+  const [pageSize, setPageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const [zoom, setZoom] = useState(1);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [wordFonts, setWordFonts] = useState<WordFontFamily[]>([]);
   const [loadingFonts, setLoadingFonts] = useState(true);
 
   const editsRef = useRef<EditMap>({});
-  const activeSnapshotRef = useRef<EditMap>({});
-  const pastRef = useRef<EditMap[]>([]);
-  const futureRef = useRef<EditMap[]>([]);
+  const imagesRef = useRef<InsertedImage[]>([]);
+  const activeSnapshotRef = useRef<WorkspaceSnapshot>({ edits: {}, images: [] });
+  const pastRef = useRef<WorkspaceSnapshot[]>([]);
+  const futureRef = useRef<WorkspaceSnapshot[]>([]);
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
+  const selectedImageIdRef = useRef<string | null>(null);
+  selectedImageIdRef.current = selectedImageId;
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const imageGestureRef = useRef<WorkspaceSnapshot | null>(null);
+  const imageDragRef = useRef<{
+    id: string;
+    mode: 'move' | ImageHandle;
+    startX: number;
+    startY: number;
+    origin: ImageRect;
+    pageWidthPx: number;
+    pageHeightPx: number;
+  } | null>(null);
+  const createdUrlsRef = useRef<Set<string>>(new Set());
 
-  const updateHistory = useCallback((nextPast: EditMap[], nextFuture: EditMap[]) => {
+  const updateHistory = useCallback((nextPast: WorkspaceSnapshot[], nextFuture: WorkspaceSnapshot[]) => {
     pastRef.current = nextPast;
     futureRef.current = nextFuture;
     setPast(nextPast);
@@ -430,19 +516,43 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   useEffect(() => {
     attemptedPages.current = new Set();
     editsRef.current = {};
-    activeSnapshotRef.current = {};
+    imagesRef.current = [];
+    activeSnapshotRef.current = { edits: {}, images: [] };
     pastRef.current = [];
     futureRef.current = [];
+    imageGestureRef.current = null;
+    imageDragRef.current = null;
+    for (const url of createdUrlsRef.current) URL.revokeObjectURL(url);
+    createdUrlsRef.current.clear();
     setBlocksByPage({});
     setEdits({});
+    setImages([]);
     setPast([]);
     setFuture([]);
     setSelectedId(null);
+    setSelectedImageId(null);
+    setDraggingImageId(null);
     setResetToken((value) => value + 1);
     setPageIndex(0);
     setExtractError(null);
     setLoadingPage(true);
   }, [file.id]);
+
+  // Liberar las vistas previas de las imágenes al salir del editor.
+  useEffect(() => {
+    const urls = createdUrlsRef.current;
+    return () => {
+      for (const url of urls) URL.revokeObjectURL(url);
+      urls.clear();
+    };
+  }, []);
+
+  // Si deshacer/rehacer elimina la imagen seleccionada, se vuelve al panel de texto.
+  useEffect(() => {
+    if (selectedImageId && !images.some((image) => image.id === selectedImageId)) {
+      setSelectedImageId(null);
+    }
+  }, [images, selectedImageId]);
 
   // Extraer bloques de la página actual (una vez por página y archivo).
   useEffect(() => {
@@ -505,6 +615,22 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   const modifiedCount = modifiedList.length;
   const pageScale = currentBlocks.length > 0 ? stageWidth / currentBlocks[0]!.pageWidth : 0;
 
+  const selectedImage = selectedImageId ? (images.find((image) => image.id === selectedImageId) ?? null) : null;
+  const pageImages = useMemo(() => images.filter((image) => image.pageIndex === pageIndex), [images, pageIndex]);
+  // Las imágenes «detrás» se pintan bajo la capa de texto; las «delante», encima.
+  // La imagen seleccionada se edita siempre por encima del texto (aunque su
+  // capa final sea «detrás») para que sus tiradores no queden tapados.
+  const backImages = pageImages.filter((image) => image.layer === 'back');
+  const frontImages = pageImages.filter((image) => image.layer === 'front');
+  const editingBackImage =
+    selectedImage && selectedImage.layer === 'back' && selectedImage.pageIndex === pageIndex
+      ? selectedImage
+      : null;
+  const backLayerImages = backImages.filter((image) => image.id !== selectedImageId);
+  const frontLayerImages = editingBackImage ? [...frontImages, editingBackImage] : frontImages;
+  const pageWidthPt = pageSize.width || currentBlocks[0]?.pageWidth || 595.28;
+  const pageHeightPt = pageSize.height || currentBlocks[0]?.pageHeight || 841.89;
+
   const commitPendingText = useCallback(() => {
     let working = editsRef.current;
     let removedUntouched = false;
@@ -522,10 +648,10 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       editsRef.current = working;
       setEdits(working);
     }
-    if (!editsEqual(working, activeSnapshotRef.current)) {
-      const snapshot = cloneEdits(activeSnapshotRef.current);
+    if (!editsEqual(working, activeSnapshotRef.current.edits)) {
+      const snapshot = cloneSnapshot(activeSnapshotRef.current);
       updateHistory([...pastRef.current.slice(-29), snapshot], []);
-      activeSnapshotRef.current = cloneEdits(working);
+      activeSnapshotRef.current = { edits: cloneEdits(working), images: cloneImages(imagesRef.current) };
     }
   }, [updateHistory]);
 
@@ -534,7 +660,10 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   }, [commitPendingText]);
 
   const handleFocus = useCallback(() => {
-    activeSnapshotRef.current = cloneEdits(editsRef.current);
+    activeSnapshotRef.current = cloneSnapshot({
+      edits: editsRef.current,
+      images: imagesRef.current,
+    });
   }, []);
 
   const handleTextChange = useCallback(
@@ -552,6 +681,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
   const selectBlock = useCallback(
     (id: string) => {
+      setSelectedImageId(null);
       if (selectedIdRef.current === id) {
         const element = textareaRef.current;
         element?.focus({ preventScroll: true });
@@ -559,7 +689,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       }
       // Si había otro bloque seleccionado, perder el foco confirma su edición.
       if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
-      activeSnapshotRef.current = cloneEdits(editsRef.current);
+      activeSnapshotRef.current = cloneSnapshot({ edits: editsRef.current, images: imagesRef.current });
       setSelectedId(id);
       window.setTimeout(() => {
         document.getElementById(`text-edit-${id}`)?.scrollIntoView({ block: 'center', inline: 'nearest' });
@@ -571,6 +701,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   const clearSelection = useCallback(() => {
     if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
     setSelectedId(null);
+    setSelectedImageId(null);
   }, []);
 
   // Enfocar el textarea al seleccionar un bloque o al deshacer/rehacer.
@@ -587,12 +718,21 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     }
   }, [selectedId, resetToken]);
 
-  const pushHistory = useCallback(
-    (snapshot: EditMap) => {
-      updateHistory([...pastRef.current.slice(-29), cloneEdits(snapshot)], []);
+  const snapshotNow = useCallback(
+    (): WorkspaceSnapshot => ({ edits: cloneEdits(editsRef.current), images: cloneImages(imagesRef.current) }),
+    [],
+  );
+
+  const pushPast = useCallback(
+    (snapshot: WorkspaceSnapshot) => {
+      updateHistory([...pastRef.current.slice(-29), cloneSnapshot(snapshot)], []);
     },
     [updateHistory],
   );
+
+  const setActiveFromRefs = useCallback((nextEdits: EditMap, nextImages: InsertedImage[]) => {
+    activeSnapshotRef.current = { edits: cloneEdits(nextEdits), images: cloneImages(nextImages) };
+  }, []);
 
   const applyEdit = useCallback(
     (updater: (edit: EditState) => EditState) => {
@@ -603,65 +743,320 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       const current = editsRef.current;
       const base = current[id] ?? makeEdit(block);
       const updated = updater({ ...base });
-      pushHistory(activeSnapshotRef.current);
+      pushPast(activeSnapshotRef.current);
       const next: EditMap = { ...current, [id]: updated };
       editsRef.current = next;
       setEdits(next);
-      activeSnapshotRef.current = cloneEdits(next);
+      setActiveFromRefs(next, imagesRef.current);
       op.setError(null);
     },
-    [op, pushHistory],
+    [op, pushPast, setActiveFromRefs],
   );
+
+  /* ----------------------------- Imágenes ----------------------------- */
+
+  const applyImages = useCallback(
+    (updater: (current: InsertedImage[]) => InsertedImage[]) => {
+      const current = imagesRef.current;
+      const next = updater(current);
+      if (next === current || imagesEqual(current, next)) return;
+      pushPast(activeSnapshotRef.current);
+      imagesRef.current = next;
+      setImages(next);
+      setActiveFromRefs(editsRef.current, next);
+      op.setError(null);
+    },
+    [op, pushPast, setActiveFromRefs],
+  );
+
+  /** Cambia una imagen sin registrar historial (arrastre u opacidad en curso). */
+  const patchImageLive = useCallback((id: string, patch: Partial<InsertedImage>) => {
+    const current = imagesRef.current;
+    let changed = false;
+    const next = current.map((image) => {
+      if (image.id !== id) return image;
+      changed = true;
+      return { ...image, ...patch };
+    });
+    if (!changed) return;
+    imagesRef.current = next;
+    setImages(next);
+  }, []);
+
+  const beginImageGesture = useCallback(() => {
+    if (!imageGestureRef.current) imageGestureRef.current = cloneSnapshot(snapshotNow());
+  }, [snapshotNow]);
+
+  /** Cierra un arrastre/deslizamiento: un solo paso de historial si hubo cambio. */
+  const commitImageGesture = useCallback(() => {
+    const base = imageGestureRef.current;
+    if (!base) return;
+    imageGestureRef.current = null;
+    const now = snapshotNow();
+    if (sameSnapshot(base, now)) return;
+    pushPast(base);
+    activeSnapshotRef.current = now;
+  }, [pushPast, snapshotNow]);
+
+  const selectImage = useCallback(
+    (id: string) => {
+      const image = imagesRef.current.find((item) => item.id === id);
+      if (!image) return;
+      if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+      setSelectedId(null);
+      if (image.pageIndex !== pageIndex) {
+        op.setError(null);
+        setPageSize({ width: 0, height: 0 });
+        setPageIndex(image.pageIndex);
+      }
+      setSelectedImageId(id);
+    },
+    [op, pageIndex],
+  );
+
+  const handleImageInput = async (selectedFile: File | null | undefined) => {
+    if (!selectedFile) return;
+    op.setError(null);
+    try {
+      const prepared = await prepareImageFile(selectedFile);
+      const indexOnPage = imagesRef.current.filter((image) => image.pageIndex === pageIndex).length;
+      const aspect = prepared.naturalWidth / prepared.naturalHeight;
+      const rect = initialImageRect(aspect, pageWidthPt, pageHeightPt, indexOnPage);
+      const image: InsertedImage = {
+        id: newId('img'),
+        pageIndex,
+        name: selectedFile.name || 'Imagen',
+        ...rect,
+        rotation: 0,
+        opacity: 1,
+        layer: 'front',
+        bytes: prepared.bytes,
+        mime: prepared.mime,
+        naturalWidth: prepared.naturalWidth,
+        naturalHeight: prepared.naturalHeight,
+        url: prepared.url,
+        initial: { ...rect, rotation: 0, opacity: 1, layer: 'front' },
+      };
+      createdUrlsRef.current.add(prepared.url);
+      if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+      applyImages((list) => [...list, image]);
+      setSelectedId(null);
+      setSelectedImageId(image.id);
+    } catch (error) {
+      op.setError(error instanceof Error ? error.message : 'No se pudo insertar la imagen.');
+    }
+  };
+
+  const deleteImage = useCallback(
+    (id: string) => {
+      if (!imagesRef.current.some((image) => image.id === id)) return;
+      applyImages((list) => list.filter((image) => image.id !== id));
+      setSelectedImageId((current) => (current === id ? null : current));
+    },
+    [applyImages],
+  );
+
+  const duplicateImage = useCallback(
+    (id: string) => {
+      const source = imagesRef.current.find((image) => image.id === id);
+      if (!source) return;
+      const rect = duplicateImageRect(source);
+      const copy: InsertedImage = {
+        ...source,
+        id: newId('img'),
+        name: source.name.replace(/(\.[a-z0-9]+)?$/i, ' (copia)$1'),
+        ...rect,
+        // «Restablecer» en la copia vuelve al estado en que se duplicó.
+        initial: { ...rect, rotation: source.rotation, opacity: source.opacity, layer: source.layer },
+      };
+      applyImages((list) => [...list, copy]);
+      setSelectedImageId(copy.id);
+    },
+    [applyImages],
+  );
+
+  const rotateImage = (id: string, delta: 90 | -90) => {
+    const image = imagesRef.current.find((item) => item.id === id);
+    if (!image) return;
+    const rotated = rotateImageQuarter(image, delta, pageWidthPt, pageHeightPt);
+    applyImages((list) =>
+      list.map((item) => (item.id === id ? { ...item, ...rotated.rect, rotation: rotated.rotation } : item)),
+    );
+  };
+
+  const setImageLayer = (id: string, layer: ImageLayer) => {
+    applyImages((list) =>
+      list.map((item) => (item.id === id && item.layer !== layer ? { ...item, layer } : item)),
+    );
+  };
+
+  const previewImageOpacity = (id: string, opacity: number) => {
+    beginImageGesture();
+    patchImageLive(id, { opacity: clamp(opacity, 0.1, 1) });
+  };
+
+  const resizeImageWidth = (id: string, width: number) => {
+    const image = imagesRef.current.find((item) => item.id === id);
+    if (!image) return;
+    const rect = resizeImageToWidth(image, width, pageWidthPt, pageHeightPt);
+    applyImages((list) => list.map((item) => (item.id === id ? { ...item, ...rect } : item)));
+  };
+
+  const resizeImageHeight = (id: string, height: number) => {
+    const image = imagesRef.current.find((item) => item.id === id);
+    if (!image) return;
+    const rect = resizeImageToHeight(image, height, pageWidthPt, pageHeightPt);
+    applyImages((list) => list.map((item) => (item.id === id ? { ...item, ...rect } : item)));
+  };
+
+  const resetImage = (id: string) => {
+    const image = imagesRef.current.find((item) => item.id === id);
+    if (!image) return;
+    applyImages((list) =>
+      list.map((item) => (item.id === id ? { ...item, ...image.initial } : item)),
+    );
+  };
+
+  const startImageDrag = (event: ReactPointerEvent<HTMLElement>, image: InsertedImage, mode: 'move' | ImageHandle) => {
+    if (op.busy) return;
+    event.stopPropagation();
+    event.preventDefault();
+    if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+    const stage = stageRef.current;
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    if (selectedImageIdRef.current !== image.id) {
+      setSelectedId(null);
+      setSelectedImageId(image.id);
+    }
+    imageDragRef.current = {
+      id: image.id,
+      mode,
+      startX: event.clientX,
+      startY: event.clientY,
+      origin: { x: image.x, y: image.y, width: image.width, height: image.height },
+      pageWidthPx: Math.max(1, rect.width),
+      pageHeightPx: Math.max(1, rect.height),
+    };
+    beginImageGesture();
+    setDraggingImageId(image.id);
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Algunos navegadores no admiten captura; el arrastre sigue funcionando.
+    }
+    try {
+      event.currentTarget.focus({ preventScroll: true });
+    } catch {
+      // Sin foco programático.
+    }
+  };
+
+  const onImagePointerMove = (event: ReactPointerEvent<HTMLElement>) => {
+    const drag = imageDragRef.current;
+    if (!drag) return;
+    const dx = (event.clientX - drag.startX) / drag.pageWidthPx;
+    const dy = (event.clientY - drag.startY) / drag.pageHeightPx;
+    if (drag.mode === 'move') {
+      patchImageLive(drag.id, moveImageRect(drag.origin, dx, dy));
+    } else {
+      patchImageLive(
+        drag.id,
+        resizeImageRect(drag.origin, drag.mode, dx, dy, pageWidthPt, pageHeightPt, event.shiftKey),
+      );
+    }
+  };
+
+  const onImagePointerUp = (event: ReactPointerEvent<HTMLElement>) => {
+    if (!imageDragRef.current) return;
+    try {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    } catch {
+      // Sin captura activa.
+    }
+    imageDragRef.current = null;
+    setDraggingImageId(null);
+    commitImageGesture();
+  };
 
   const undo = useCallback(() => {
     if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
     const currentPast = pastRef.current;
     if (currentPast.length === 0) return;
-    const previous = cloneEdits(currentPast[currentPast.length - 1]!);
-    updateHistory(currentPast.slice(0, -1), [cloneEdits(editsRef.current), ...futureRef.current.slice(0, 29)]);
-    editsRef.current = previous;
-    setEdits(previous);
-    activeSnapshotRef.current = cloneEdits(previous);
+    imageGestureRef.current = null;
+    const previous = cloneSnapshot(currentPast[currentPast.length - 1]!);
+    updateHistory(currentPast.slice(0, -1), [snapshotNow(), ...futureRef.current.slice(0, 29)]);
+    editsRef.current = previous.edits;
+    imagesRef.current = previous.images;
+    setEdits(previous.edits);
+    setImages(previous.images);
+    activeSnapshotRef.current = cloneSnapshot(previous);
     setResetToken((value) => value + 1);
-  }, [updateHistory]);
+  }, [snapshotNow, updateHistory]);
 
   const redo = useCallback(() => {
     if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
     const currentFuture = futureRef.current;
     if (currentFuture.length === 0) return;
-    const nextState = cloneEdits(currentFuture[0]!);
-    updateHistory([...pastRef.current.slice(-29), cloneEdits(editsRef.current)], currentFuture.slice(1));
-    editsRef.current = nextState;
-    setEdits(nextState);
-    activeSnapshotRef.current = cloneEdits(nextState);
+    imageGestureRef.current = null;
+    const nextState = cloneSnapshot(currentFuture[0]!);
+    updateHistory([...pastRef.current.slice(-29), snapshotNow()], currentFuture.slice(1));
+    editsRef.current = nextState.edits;
+    imagesRef.current = nextState.images;
+    setEdits(nextState.edits);
+    setImages(nextState.images);
+    activeSnapshotRef.current = cloneSnapshot(nextState);
     setResetToken((value) => value + 1);
-  }, [updateHistory]);
+  }, [snapshotNow, updateHistory]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && target.closest('input, textarea, select, [contenteditable="true"]')) return;
       const mod = event.ctrlKey || event.metaKey;
-      if (!mod) return;
       const key = event.key.toLowerCase();
-      if (key === 'z') {
+      if (mod) {
+        if (key === 'z') {
+          event.preventDefault();
+          if (event.shiftKey) redo();
+          else undo();
+        } else if (key === 'y') {
+          event.preventDefault();
+          redo();
+        }
+        return;
+      }
+      const imageId = selectedImageIdRef.current;
+      if (!imageId) return;
+      if (event.key === 'Delete' || event.key === 'Backspace') {
         event.preventDefault();
-        if (event.shiftKey) redo();
-        else undo();
-      } else if (key === 'y') {
+        deleteImage(imageId);
+      } else if (event.key === 'Escape') {
         event.preventDefault();
-        redo();
+        setSelectedImageId(null);
+      } else if (event.key.startsWith('Arrow')) {
+        event.preventDefault();
+        const step = event.shiftKey ? 0.05 : 0.01;
+        const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
+        const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
+        applyImages((list) =>
+          list.map((image) =>
+            image.id === imageId ? { ...image, ...moveImageRect(image, dx, dy) } : image,
+          ),
+        );
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [redo, undo]);
+  }, [applyImages, deleteImage, redo, undo]);
 
   const goToPage = (next: number) => {
     const clamped = Math.max(0, Math.min(file.pageCount - 1, next));
     if (clamped === pageIndex) return;
     if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
     setSelectedId(null);
+    setSelectedImageId(null);
+    setPageSize({ width: 0, height: 0 });
     op.setError(null);
     setPageIndex(clamped);
   };
@@ -671,12 +1066,12 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     if (!id) return;
     const current = editsRef.current;
     if (!current[id]) return;
-    pushHistory(activeSnapshotRef.current);
+    pushPast(activeSnapshotRef.current);
     const next = { ...current };
     delete next[id];
     editsRef.current = next;
     setEdits(next);
-    activeSnapshotRef.current = cloneEdits(next);
+    setActiveFromRefs(next, imagesRef.current);
     setSelectedId(null);
     setResetToken((value) => value + 1);
   };
@@ -704,8 +1099,8 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   };
 
   const run = async () => {
-    if (modifiedCount === 0) {
-      op.setError('Haz clic sobre un texto y modifica su contenido o formato antes de aplicar.');
+    if (modifiedCount === 0 && images.length === 0) {
+      op.setError('Haz clic sobre un texto y modifícalo, o inserta una imagen, antes de aplicar.');
       return;
     }
     const payloads: TextEditPayload[] = modifiedList.map(({ block, edit }) => ({
@@ -734,26 +1129,85 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       lineHeightFactor: edit.lineHeightFactor,
     }));
 
+    const backItems: ImageOverlayItem[] = images
+      .filter((image) => image.layer === 'back')
+      .map((image) => ({
+        pageIndex: image.pageIndex,
+        x: image.x,
+        y: image.y,
+        width: image.width,
+        height: image.height,
+        bytes: image.bytes,
+        mime: image.mime,
+        rotation: image.rotation,
+        opacity: image.opacity,
+      }));
+    const frontItems: ImageOverlayItem[] = images
+      .filter((image) => image.layer === 'front')
+      .map((image) => ({
+        pageIndex: image.pageIndex,
+        x: image.x,
+        y: image.y,
+        width: image.width,
+        height: image.height,
+        bytes: image.bytes,
+        mime: image.mime,
+        rotation: image.rotation,
+        opacity: image.opacity,
+      }));
+
     await op.run(async (report) => {
-      const bytes = await applyTextEdits(file.bytes, payloads);
-      const outputName = buildOutputName(file.name, 'texto-editado', 'pdf');
-      await replaceFile({ bytes, name: outputName, origin: 'tool', pageCount: file.pageCount });
+      let bytes = file.bytes;
+      // Orden de dibujo: imágenes detrás → texto editado → imágenes delante.
+      if (backItems.length > 0) bytes = await addImageOverlays(bytes, backItems);
+      if (payloads.length > 0) bytes = await applyTextEdits(bytes, payloads);
+      if (frontItems.length > 0) bytes = await addImageOverlays(bytes, frontItems);
       report(1, 1);
-      const pages = [...new Set(payloads.map((item) => item.pageIndex + 1))].sort((a, b) => a - b);
+
+      const onlyImages = payloads.length === 0 && images.length > 0;
+      const both = payloads.length > 0 && images.length > 0;
+      const suffix = onlyImages ? 'con-imagenes' : both ? 'texto-e-imagenes' : 'texto-editado';
+      const outputName = buildOutputName(file.name, suffix, 'pdf');
+      await replaceFile({ bytes, name: outputName, origin: 'tool', pageCount: file.pageCount });
+
+      const pages = [
+        ...new Set([...payloads.map((item) => item.pageIndex + 1), ...images.map((image) => image.pageIndex + 1)]),
+      ].sort((a, b) => a - b);
       const firstPage = pages[0] ?? 1;
+      const counts: string[] = [];
+      if (modifiedCount > 0) {
+        counts.push(`${modifiedCount} ${modifiedCount === 1 ? 'bloque de texto editado' : 'bloques de texto editados'}`);
+      }
+      if (images.length > 0) {
+        counts.push(`${images.length} ${images.length === 1 ? 'imagen insertada' : 'imágenes insertadas'}`);
+      }
+      const stats: { label: string; value: string }[] = [];
+      if (modifiedCount > 0) stats.push({ label: 'Textos editados', value: String(modifiedCount) });
+      if (images.length > 0) stats.push({ label: 'Imágenes insertadas', value: String(images.length) });
+      stats.push({ label: 'Páginas', value: pages.join(', ') });
+      stats.push({ label: 'Tamaño', value: formatBytes(bytes.byteLength) });
+      const notes: string[] = [];
+      if (modifiedCount > 0) {
+        notes.push(
+          'Cada texto se redibuja en su posición original conservando su tipografía (o una equivalente métrica si el PDF no incluye todos los caracteres); el texto sustituido se elimina del PDF.',
+        );
+      }
+      if (images.length > 0) {
+        notes.push('Las imágenes se incrustan en la página con su posición, tamaño, giro y opacidad, sin aplanar el resto del documento.');
+      }
       return {
-        title: 'Texto actualizado en el PDF',
-        description: `${modifiedCount} ${modifiedCount === 1 ? 'bloque de texto editado' : 'bloques de texto editados'} en ${pages.length} ${pages.length === 1 ? 'página' : 'páginas'}. El resto del documento no se ha modificado.`,
+        title: onlyImages
+          ? 'Imágenes insertadas en el PDF'
+          : both
+            ? 'Texto e imágenes aplicados al PDF'
+            : 'Texto actualizado en el PDF',
+        description: `${counts.join(' y ')} en ${pages.length} ${pages.length === 1 ? 'página' : 'páginas'}. El resto del documento no se ha modificado.`,
         files: [{ name: outputName, bytes, mime: 'application/pdf' }],
         zipName: `${fileBaseName(outputName)}.zip`,
-        stats: [
-          { label: 'Textos editados', value: String(modifiedCount) },
-          { label: 'Páginas', value: pages.join(', ') },
-          { label: 'Tamaño', value: formatBytes(bytes.byteLength) },
-        ],
+        stats,
         openInEditor: true,
         preview: { kind: 'pdf', bytes, pageNumber: firstPage },
-        note: 'Cada texto se redibuja en su posición original conservando su tipografía (o una equivalente métrica si el PDF no incluye todos los caracteres); el texto sustituido se elimina del PDF y el resto de la página se conserva.',
+        note: notes.join(' '),
       };
     });
   };
@@ -813,6 +1267,97 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     });
   };
 
+  const changedPageCount = new Set([
+    ...modifiedList.map((item) => item.block.pageIndex),
+    ...images.map((image) => image.pageIndex),
+  ]).size;
+  const changeParts: string[] = [];
+  if (modifiedCount > 0) {
+    changeParts.push(`${modifiedCount} ${modifiedCount === 1 ? 'texto modificado' : 'textos modificados'}`);
+  }
+  if (images.length > 0) {
+    changeParts.push(`${images.length} ${images.length === 1 ? 'imagen insertada' : 'imágenes insertadas'}`);
+  }
+  const changesLabel =
+    changeParts.length === 0
+      ? 'Sin cambios todavía'
+      : `${changeParts.join(' y ')} en ${changedPageCount} ${changedPageCount === 1 ? 'página' : 'páginas'}`;
+
+  /**
+   * Objeto de imagen sobre la página. La caja ya es la visual (girada); el
+   * marco interior se contra-rota para que 90° y 270° intercambien sus lados.
+   */
+  const renderImageObject = (image: InsertedImage) => {
+    const selected = selectedImageId === image.id;
+    const dragging = draggingImageId === image.id;
+    const quarterTurn = image.rotation === 90 || image.rotation === 270;
+    const stageAspect = pageWidthPt / Math.max(1, pageHeightPt);
+    const frameWidthPct = quarterTurn
+      ? ((image.height / Math.max(0.0001, image.width)) / stageAspect) * 100
+      : 100;
+    const frameHeightPct = quarterTurn
+      ? ((image.width / Math.max(0.0001, image.height)) * stageAspect) * 100
+      : 100;
+    const handleLabels: Record<ImageHandle, string> = {
+      nw: 'Redimensionar desde la esquina superior izquierda',
+      ne: 'Redimensionar desde la esquina superior derecha',
+      sw: 'Redimensionar desde la esquina inferior izquierda',
+      se: 'Redimensionar desde la esquina inferior derecha',
+    };
+    return (
+      <div
+        key={image.id}
+        className={`image-object ${selected ? 'is-selected' : ''} ${dragging ? 'is-dragging' : ''}`}
+        style={{
+          left: `${image.x * 100}%`,
+          top: `${image.y * 100}%`,
+          width: `${image.width * 100}%`,
+          height: `${image.height * 100}%`,
+          zIndex: selected ? 50 : undefined,
+        }}
+        role="button"
+        tabIndex={0}
+        aria-label={`Imagen ${image.name}. Arrastra para moverla; usa las esquinas para redimensionar.`}
+        title="Arrastra para mover · esquinas para redimensionar"
+        onPointerDown={(event) => startImageDrag(event, image, 'move')}
+        onPointerMove={onImagePointerMove}
+        onPointerUp={onImagePointerUp}
+        onPointerCancel={onImagePointerUp}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <span
+          className="image-object-frame"
+          style={{
+            width: `${frameWidthPct}%`,
+            height: `${frameHeightPct}%`,
+            opacity: image.opacity,
+            transform: `translate(-50%, -50%) rotate(${image.rotation}deg)`,
+          }}
+        >
+          <img src={image.url} alt="" draggable={false} />
+        </span>
+        {selected ? (
+          <>
+            {(['nw', 'ne', 'sw', 'se'] as ImageHandle[]).map((handle) => (
+              <button
+                key={handle}
+                type="button"
+                className={`image-handle is-${handle}`}
+                tabIndex={-1}
+                aria-label={handleLabels[handle]}
+                onPointerDown={(event) => startImageDrag(event, image, handle)}
+                onPointerMove={onImagePointerMove}
+                onPointerUp={onImagePointerUp}
+                onPointerCancel={onImagePointerUp}
+                onClick={(event) => event.stopPropagation()}
+              />
+            ))}
+          </>
+        ) : null}
+      </div>
+    );
+  };
+
   return (
     <div className="tool-page">
       <ToolHeader {...EDIT_META} />
@@ -833,6 +1378,17 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
             </div>
 
             <div className="text-toolbar-tools">
+              <button
+                type="button"
+                className="insert-image-btn"
+                onClick={() => imageInputRef.current?.click()}
+                disabled={op.busy}
+                title="Insertar una imagen (PNG, JPG, WebP, GIF o BMP) en esta página"
+              >
+                <ImagePlus size={16} aria-hidden="true" />
+                <span>Insertar imagen</span>
+              </button>
+              <span className="toolbar-divider" aria-hidden="true" />
               <button type="button" className="icon-btn icon-btn-sm" onClick={undo} disabled={past.length === 0 || op.busy} aria-label="Deshacer" title="Deshacer (Ctrl+Z)">
                 <Undo2 size={16} />
               </button>
@@ -850,6 +1406,20 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
             </div>
           </div>
 
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept={IMAGE_ACCEPT}
+            className="sr-only"
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={(event) => {
+              const selectedFile = event.target.files?.[0];
+              event.target.value = '';
+              void handleImageInput(selectedFile);
+            }}
+          />
+
           <div className="text-stage-scroll">
             <div
               ref={stageRef}
@@ -857,12 +1427,22 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
               style={{ maxWidth: `${stageMaxWidth}px` }}
               onClick={(event) => {
                 const target = event.target as HTMLElement | null;
-                if (target?.closest('.text-block-editor, .text-block-preview, .text-hit, .text-block-deleted')) return;
+                if (target?.closest('.text-block-editor, .text-block-preview, .text-hit, .text-block-deleted, .image-object')) return;
                 clearSelection();
               }}
-              aria-label={`Página ${pageIndex + 1} del documento. Haz clic en un texto para editarlo.`}
+              aria-label={`Página ${pageIndex + 1} del documento. Haz clic en un texto para editarlo o inserta una imagen.`}
             >
-              <PdfPageCanvas doc={pdfState.doc} pageNumber={pageIndex + 1} />
+              <PdfPageCanvas
+                doc={pdfState.doc}
+                pageNumber={pageIndex + 1}
+                onRendered={(info) => {
+                  setPageSize((current) =>
+                    Math.abs(current.width - info.baseWidthPt) < 0.01 && Math.abs(current.height - info.baseHeightPt) < 0.01
+                      ? current
+                      : { width: info.baseWidthPt, height: info.baseHeightPt },
+                  );
+                }}
+              />
 
               {pageScale > 0 ? (
                 <div className="text-blocks-layer">
@@ -994,6 +1574,17 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                 </div>
               ) : null}
 
+              {backLayerImages.length > 0 ? (
+                <div className="inserted-images-layer is-back" aria-label="Imágenes detrás del texto">
+                  {backLayerImages.map(renderImageObject)}
+                </div>
+              ) : null}
+              {frontLayerImages.length > 0 ? (
+                <div className="inserted-images-layer is-front" aria-label="Imágenes delante del texto">
+                  {frontLayerImages.map(renderImageObject)}
+                </div>
+              ) : null}
+
               {loadingPage ? (
                 <div className="text-extract-overlay" role="status" aria-live="polite">
                   <LoaderCircle size={22} className="spin" aria-hidden="true" />
@@ -1018,26 +1609,41 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
             </p>
           ) : (
             <p className="stage-empty-hint">
-              <strong>Haz clic sobre cualquier texto</strong> para reescribirlo directamente en la página. Selecciona el texto y usa la barra de formato de la derecha. Pulsa <kbd>Esc</kbd> o fuera del texto para terminar ese bloque.
+              <strong>Haz clic sobre cualquier texto</strong> para reescribirlo directamente en la página. Selecciona el texto y usa la barra de formato de la derecha. También puedes <strong>insertar imágenes</strong> y colocarlas arrastrándolas. Pulsa <kbd>Esc</kbd> o fuera del texto para terminar ese bloque.
             </p>
           )}
 
           <ErrorBanner message={op.error} />
-          <RunProgress busy={op.busy} progress={op.progress} label="Aplicando los cambios de texto" />
+          <RunProgress busy={op.busy} progress={op.progress} label="Aplicando los cambios al PDF" />
 
           <div className="form-actions form-actions-between">
             <Button variant="primary" size="lg" loading={op.busy} icon={<Check size={18} />} onClick={() => void run()}>
               Aplicar cambios al PDF
             </Button>
-            <span className="form-actions-note">
-              {modifiedCount === 0 ? 'Sin cambios todavía' : `${modifiedCount} ${modifiedCount === 1 ? 'texto modificado' : 'textos modificados'} en ${new Set(modifiedList.map((item) => item.block.pageIndex)).size} ${new Set(modifiedList.map((item) => item.block.pageIndex)).size === 1 ? 'página' : 'páginas'}`}
-            </span>
+            <span className="form-actions-note">{changesLabel}</span>
           </div>
         </section>
 
         <aside className="tool-side text-edit-side">
           <FileContextCard file={file} />
 
+          {selectedImage ? (
+            <ImageInspectorCard
+              image={selectedImage}
+              pageWidthPt={pageWidthPt}
+              pageHeightPt={pageHeightPt}
+              onDelete={() => deleteImage(selectedImage.id)}
+              onDuplicate={() => duplicateImage(selectedImage.id)}
+              onDone={() => setSelectedImageId(null)}
+              onRotate={(delta) => rotateImage(selectedImage.id, delta)}
+              onLayerChange={(layer) => setImageLayer(selectedImage.id, layer)}
+              onOpacityPreview={(opacity) => previewImageOpacity(selectedImage.id, opacity)}
+              onOpacityCommit={commitImageGesture}
+              onResizeWidth={(width) => resizeImageWidth(selectedImage.id, width)}
+              onResizeHeight={(height) => resizeImageHeight(selectedImage.id, height)}
+              onReset={() => resetImage(selectedImage.id)}
+            />
+          ) : (
           <div
             className={`panel tool-side-card text-format-card ${hasSelection ? '' : 'is-idle'}`}
             aria-disabled={toolsDisabled || undefined}
@@ -1321,6 +1927,37 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
               </>
             )}
           </div>
+          )}
+
+          {images.length > 0 ? (
+            <details className="panel text-blocks-card image-objects-card" open>
+              <summary>
+                <span>Imágenes insertadas ({images.length})</span>
+                <ChevronRight size={16} aria-hidden="true" />
+              </summary>
+              <div className="image-objects-list">
+                {images.map((image) => (
+                  <button
+                    key={image.id}
+                    type="button"
+                    className={`image-object-item ${selectedImageId === image.id ? 'is-selected' : ''}`}
+                    onClick={() => selectImage(image.id)}
+                    aria-label={`Seleccionar imagen ${image.name} de la página ${image.pageIndex + 1}`}
+                  >
+                    <span className="image-object-item-thumb" aria-hidden="true">
+                      <img src={image.url} alt="" draggable={false} />
+                    </span>
+                    <span className="image-object-item-copy">
+                      <strong>{snippet(image.name, 28)}</strong>
+                      <span>
+                        Página {image.pageIndex + 1} · {Math.round(image.width * 100)} % del ancho
+                      </span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </details>
+          ) : null}
 
           <details className="panel text-blocks-card" open>
             <summary>
