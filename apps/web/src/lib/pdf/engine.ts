@@ -657,6 +657,8 @@ export interface TextEditPayload {
   deleted?: boolean;
   /** Si es true se intenta conservar la fuente original del PDF (incrustada o equivalente). */
   keepOriginalFont?: boolean;
+  /** Fuente elegida de Word/Windows (p. ej. "Arial", "Georgia"); null si se usa la original o una estándar. */
+  systemFontFamily?: string | null;
   /** Recurso /Font detectado al extraer el bloque; respaldo si el escaneo de la página falla. */
   sourceFontResource?: string | null;
   /** Rectángulo original del bloque en puntos visuales (desde arriba). */
@@ -742,8 +744,11 @@ async function fontBytesCoverText(fontBytes: Uint8Array, text: string): Promise<
         fontByteCoverage.set(fontBytes, null);
         return true;
       }
-      const parsed = fontkit.create(fontBytes);
-      charset = new Set(parsed.characterSet ?? []);
+      const parsed = fontkit.create(fontBytes) as { characterSet?: number[]; fonts?: { characterSet?: number[] }[] };
+      const characterSet = Array.isArray(parsed.characterSet)
+        ? parsed.characterSet
+        : (parsed.fonts?.[0]?.characterSet ?? []);
+      charset = new Set(characterSet);
     } catch {
       charset = null;
     }
@@ -875,6 +880,33 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
     pageEdits.forEach((edit, index) => regionUsageByEdit.set(edit, usage?.[index]));
   }
 
+  /** Resuelve una fuente elegida explícitamente del catálogo de Word/Windows y la subsetea al texto. */
+  const resolveChosenSystemFont = async (
+    familyName: string,
+    bold: boolean,
+    italic: boolean,
+    text: string,
+  ): Promise<PDFFont | null> => {
+    const key = `syssel:${familyName.toLowerCase()}|${bold ? 1 : 0}:${italic ? 1 : 0}|${text}`;
+    const cached = fonts.get(key);
+    if (cached) return cached;
+    let pending = subsetCache.get(key);
+    if (!pending) {
+      pending = (async () => {
+        const { resolveSystemFont } = await import('./systemFonts');
+        const fullBytes = await resolveSystemFont(familyName, bold, italic, true);
+        if (!fullBytes || !(await fontBytesCoverText(fullBytes, text))) return null;
+        const { subsetTrueTypeFont } = await import('./fontSubset');
+        return subsetTrueTypeFont(fullBytes, text);
+      })();
+      subsetCache.set(key, pending);
+    }
+    const subsetBytes = await pending;
+    if (!subsetBytes) return null;
+    const font = await embedCustomFont(key, subsetBytes);
+    return font && coversText(font, text) ? font : null;
+  };
+
   /** Elige la fuente con la que redibujar un bloque editado. */
   const resolveEditFont = async (
     edit: TextEditPayload,
@@ -883,6 +915,10 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
     const bold = edit.bold;
     const italic = edit.italic;
     if (edit.keepOriginalFont !== true) {
+      if (edit.systemFontFamily) {
+        const chosen = await resolveChosenSystemFont(edit.systemFontFamily, bold, italic, edit.text);
+        if (chosen) return { font: chosen, layoutFamily: edit.family };
+      }
       return { font: await getStandardFont(edit.family, bold, italic), layoutFamily: edit.family };
     }
 

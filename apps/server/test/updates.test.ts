@@ -247,6 +247,26 @@ describe('API HTTP', () => {
     assert.equal(body.code, 'not-found');
   });
 
+  test('lista las familias tipográficas instaladas para el selector del editor', async () => {
+    const response = await fetch(`${baseUrl}/api/system-fonts/list`);
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as {
+      ok: boolean;
+      families: { family: string; styles: Record<string, boolean> }[];
+    };
+    assert.equal(body.ok, true);
+    assert.ok(Array.isArray(body.families));
+    const arialFile = join(process.env.WINDIR ?? 'C:\\Windows', 'Fonts', 'arial.ttf');
+    if (process.platform === 'win32' && existsSync(arialFile)) {
+      const arial = body.families.find((family) => family.family === 'Arial');
+      assert.ok(arial, 'Arial debe aparecer en las fuentes instaladas');
+      assert.equal(arial.styles.regular, true);
+      assert.equal(arial.styles.bold, true);
+      assert.equal(arial.styles.italic, true);
+      assert.equal(arial.styles.boldItalic, true);
+    }
+  });
+
   test('sirve fuentes instaladas de Windows solo si existen en el catálogo', async () => {
     const missingParam = await fetch(`${baseUrl}/api/system-fonts/resolve`);
     assert.equal(missingParam.status, 400);

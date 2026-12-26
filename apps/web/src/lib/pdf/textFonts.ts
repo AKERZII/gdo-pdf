@@ -91,6 +91,25 @@ export function cssFontStackForSource(source: PdfSourceFont | null | undefined, 
   return `${quoted}, ${base}`;
 }
 
+/** Estima la familia métrica (sans/serif/mono) de un nombre de fuente de Word. */
+export function fontBucketForFamilyName(familyName: string): FontFamily {
+  const lower = familyName.toLowerCase();
+  if (/mono|courier|consolas|menlo|monaco|typewriter/.test(lower)) return 'mono';
+  if (/serif|georgia|times|cambria|garamond|palatino|book antiqua|baskerville|didot|bodoni|constantia|schoolbook|sylfaen|sitka|centaur|perpetua/.test(lower)) {
+    return 'serif';
+  }
+  return 'sans';
+}
+
+/** Pila CSS para la vista previa de una fuente elegida de Word/Windows. */
+export function cssFontStackForFamily(familyName: string, fallbackFamily: FontFamily): string {
+  const clean = familyName.replace(/["\\]/g, '').trim();
+  const base = FALLBACK_CSS[fallbackFamily];
+  if (!clean) return base;
+  const quoted = /\s/.test(clean) ? `"${clean}"` : clean;
+  return `${quoted}, ${base}`;
+}
+
 /** Métricas CSS aproximadas de la fuente original para alinear la línea base en la vista previa. */
 export function sourceFontCssMetrics(source: PdfSourceFont | null | undefined): { contentHeight: number; ascent: number } {
   if (!source || source.familyKey === 'other') return FALLBACK_METRICS[source?.family ?? 'sans'];

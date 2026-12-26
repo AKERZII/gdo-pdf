@@ -37,7 +37,13 @@ import { usePdfJs } from '../hooks/usePdfJs';
 import { applyTextEdits, type FontFamily, type TextEditPayload } from '../lib/pdf/engine';
 import { extractPageTextBlocks, type ExtractedTextBlock } from '../lib/pdf/textExtract';
 import { cssFontFamily, type TextAlign } from '../lib/pdf/textLayout';
-import { cssFontStackForSource, sourceFontCssMetrics } from '../lib/pdf/textFonts';
+import {
+  cssFontStackForFamily,
+  cssFontStackForSource,
+  fontBucketForFamilyName,
+  sourceFontCssMetrics,
+} from '../lib/pdf/textFonts';
+import { listWordFonts, type WordFontFamily } from '../lib/pdf/systemFonts';
 import { buildOutputName, fileBaseName, formatBytes } from '../lib/files';
 import {
   ErrorBanner,
@@ -70,6 +76,8 @@ interface EditState {
   deleted: boolean;
   /** Conservar la tipografía original del PDF (por defecto). */
   keepOriginalFont: boolean;
+  /** Fuente elegida de la lista de Word/Windows (null si se usa la original o una estándar PDF). */
+  systemFamily: string | null;
 }
 
 type EditMap = Record<string, EditState>;
@@ -108,6 +116,7 @@ function makeEdit(block: ExtractedTextBlock): EditState {
     coverColor: block.coverColor.toUpperCase(),
     deleted: false,
     keepOriginalFont: true,
+    systemFamily: null,
   };
 }
 
@@ -129,7 +138,8 @@ function sameEdit(a: EditState, b: EditState): boolean {
     a.color.toUpperCase() === b.color.toUpperCase() &&
     a.coverColor.toUpperCase() === b.coverColor.toUpperCase() &&
     a.deleted === b.deleted &&
-    a.keepOriginalFont === b.keepOriginalFont
+    a.keepOriginalFont === b.keepOriginalFont &&
+    a.systemFamily === b.systemFamily
   );
 }
 
@@ -147,7 +157,11 @@ function isModified(block: ExtractedTextBlock, edit: EditState | undefined): boo
   if (edit.deleted) return true;
   // Si el bloque tiene fuente original detectada, solo se considera cambio de
   // tipografía cuando el usuario elige explícitamente una fuente estándar.
-  const fontChanged = block.sourceFont ? !edit.keepOriginalFont : edit.family !== block.family;
+  const fontChanged = edit.keepOriginalFont
+    ? false
+    : block.sourceFont
+      ? true
+      : edit.systemFamily !== null || edit.family !== block.family;
   return (
     edit.text !== block.text ||
     edit.fontSize !== block.fontSize ||
@@ -213,7 +227,7 @@ function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, o
 
   useLayoutEffect(() => {
     resize();
-  }, [resize, edit.text, edit.fontSize, edit.family, edit.bold, edit.italic, edit.align, edit.underline, scale, edit.coverColor, edit.keepOriginalFont]);
+  }, [resize, edit.text, edit.fontSize, edit.family, edit.systemFamily, edit.bold, edit.italic, edit.align, edit.underline, scale, edit.coverColor, edit.keepOriginalFont]);
 
   const style: CSSProperties = {
     left: `${block.x * scale}px`,
@@ -223,7 +237,11 @@ function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, o
     minHeight: `${minHeight}px`,
     fontSize: `${edit.fontSize * scale}px`,
     lineHeight: block.lineHeightFactor,
-    fontFamily: useSourceFont ? cssFontStackForSource(block.sourceFont, edit.family) : cssFontFamily(edit.family),
+    fontFamily: useSourceFont
+      ? cssFontStackForSource(block.sourceFont, edit.family)
+      : edit.systemFamily
+        ? cssFontStackForFamily(edit.systemFamily, edit.family)
+        : cssFontFamily(edit.family),
     fontWeight: edit.bold ? 700 : 400,
     fontStyle: edit.italic ? 'italic' : 'normal',
     textDecoration: edit.underline ? 'underline' : 'none',
@@ -328,6 +346,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   const [stageWidth, setStageWidth] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const [wordFonts, setWordFonts] = useState<WordFontFamily[]>([]);
 
   const editsRef = useRef<EditMap>({});
   const activeSnapshotRef = useRef<EditMap>({});
@@ -341,6 +360,17 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     futureRef.current = nextFuture;
     setPast(nextPast);
     setFuture(nextFuture);
+  }, []);
+
+  // Cargar una vez la lista de tipografías instaladas en Windows (las de Word).
+  useEffect(() => {
+    let cancelled = false;
+    void listWordFonts().then((fonts) => {
+      if (!cancelled) setWordFonts(fonts);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Reinicio al cambiar de archivo (incluido el resultado de aplicar la propia herramienta).
@@ -638,6 +668,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       coverColor: edit.coverColor,
       deleted: edit.deleted,
       keepOriginalFont: edit.keepOriginalFont,
+      systemFontFamily: edit.keepOriginalFont ? null : edit.systemFamily,
       sourceFontResource: edit.keepOriginalFont && block.sourceFont ? block.sourceFont.resource : null,
       x: block.x,
       y: block.y,
@@ -831,7 +862,11 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                             minHeight: `${aligned.minHeight}px`,
                             fontSize: `${edit.fontSize * pageScale}px`,
                             lineHeight: block.lineHeightFactor,
-                            fontFamily: useSourceFont ? cssFontStackForSource(block.sourceFont, edit.family) : cssFontFamily(edit.family),
+                            fontFamily: useSourceFont
+                              ? cssFontStackForSource(block.sourceFont, edit.family)
+                              : edit.systemFamily
+                                ? cssFontStackForFamily(edit.systemFamily, edit.family)
+                                : cssFontFamily(edit.family),
                             fontWeight: edit.bold ? 700 : 400,
                             fontStyle: edit.italic ? 'italic' : 'normal',
                             textDecoration: edit.underline ? 'underline' : 'none',
@@ -981,24 +1016,53 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                       <select
                         id="text-font-family"
                         className="select"
-                        value={selectedEdit.keepOriginalFont && selectedBlock.sourceFont ? 'original' : selectedEdit.family}
+                        value={
+                          selectedEdit.keepOriginalFont
+                            ? selectedBlock.sourceFont
+                              ? 'original'
+                              : selectedEdit.family
+                            : selectedEdit.systemFamily
+                              ? `sys:${selectedEdit.systemFamily}`
+                              : selectedEdit.family
+                        }
                         onChange={(event) => {
                           const value = event.target.value;
                           if (value === 'original') {
-                            applyEdit((edit) => ({ ...edit, keepOriginalFont: true }));
+                            applyEdit((edit) => ({ ...edit, keepOriginalFont: true, systemFamily: null }));
+                          } else if (value.startsWith('sys:')) {
+                            const familyName = value.slice(4);
+                            applyEdit((edit) => ({
+                              ...edit,
+                              keepOriginalFont: false,
+                              systemFamily: familyName,
+                              family: fontBucketForFamilyName(familyName),
+                            }));
                           } else {
-                            applyEdit((edit) => ({ ...edit, keepOriginalFont: false, family: value as FontFamily }));
+                            applyEdit((edit) => ({ ...edit, keepOriginalFont: false, systemFamily: null, family: value as FontFamily }));
                           }
                         }}
                       >
                         {selectedBlock.sourceFont ? (
                           <option value="original">Original ({selectedBlock.sourceFont.displayName})</option>
                         ) : null}
-                        {FONT_OPTIONS.map((option) => (
-                          <option key={option.value} value={option.value}>{option.label}</option>
-                        ))}
+                        {wordFonts.length > 0 ? (
+                          <optgroup label="Tipografías de Word">
+                            {wordFonts.map((font) => (
+                              <option key={font.family} value={`sys:${font.family}`}>{font.family}</option>
+                            ))}
+                          </optgroup>
+                        ) : null}
+                        <optgroup label="Estándar PDF">
+                          {FONT_OPTIONS.map((option) => (
+                            <option key={option.value} value={option.value}>{option.label}</option>
+                          ))}
+                        </optgroup>
                       </select>
-                      {selectedBlock.sourceFont ? (
+                      {selectedEdit.systemFamily ? (
+                        <p className="field-hint">
+                          Tipografía de Word: {selectedEdit.systemFamily}. Se incrusta en el PDF al aplicar; negrita y cursiva usan la variante instalada más cercana.
+                        </p>
+                      ) : selectedBlock.sourceFont ? (
                         <p className="field-hint">
                           {selectedEdit.keepOriginalFont
                             ? `Tipografía original detectada: ${selectedBlock.sourceFont.displayName}. Se conserva al aplicar (o una equivalente métrica si el PDF no incluye todos los caracteres).`
@@ -1085,6 +1149,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                   </div>
 
                   {!selectedBlock.sourceFont &&
+                  !selectedEdit.systemFamily &&
                   (selectedBlock.family !== selectedEdit.family || selectedBlock.bold !== selectedEdit.bold || selectedBlock.italic !== selectedEdit.italic) ? (
                     <p className="field-hint">La fuente original se sustituirá por la fuente estándar PDF seleccionada; las métricas pueden variar ligeramente.</p>
                   ) : null}

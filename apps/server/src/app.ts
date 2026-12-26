@@ -3,7 +3,11 @@ import { resolve } from 'node:path';
 import compression from 'compression';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import helmet from 'helmet';
-import { readInstalledFontBytes, resolveInstalledFont } from './systemFonts.js';
+import {
+  listInstalledFontFamilies,
+  readInstalledFontBytes,
+  resolveInstalledFont,
+} from './systemFonts.js';
 import {
   createUpdateService,
   UpdateFeedError,
@@ -107,8 +111,19 @@ export function createApp(options: CreateAppOptions): express.Express {
     }
   });
 
-  // Fuentes instaladas en Windows (las de Word) para conservar la tipografía
-  // original al editar texto. Solo se sirven fuentes del catálogo del registro.
+  // Lista de familias tipográficas instaladas (las disponibles en Word) para el selector del editor.
+  app.get('/api/system-fonts/list', async (_req, res) => {
+    try {
+      const families = await listInstalledFontFamilies();
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.json({ ok: true, families });
+    } catch {
+      res.json({ ok: true, families: [] });
+    }
+  });
+
+  // Fuentes instaladas en Windows (las de Word) para conservar o cambiar la tipografía al editar texto.
+  // Solo se sirven fuentes del catálogo del registro.
   app.get('/api/system-fonts/resolve', async (req, res) => {
     const baseFont = typeof req.query.baseFont === 'string' ? req.query.baseFont.trim() : '';
     if (!baseFont || baseFont.length > 120) {
@@ -117,14 +132,16 @@ export function createApp(options: CreateAppOptions): express.Express {
     }
     const bold = req.query.bold === '1' || req.query.bold === 'true';
     const italic = req.query.italic === '1' || req.query.italic === 'true';
+    const allowStyleFallback = req.query.fallback === '1' || req.query.fallback === 'true';
     try {
-      const entry = await resolveInstalledFont(baseFont, bold, italic);
+      const entry = await resolveInstalledFont(baseFont, bold, italic, allowStyleFallback);
       if (!entry) {
         res.status(404).json({ ok: false, code: 'font-not-found', error: 'La fuente no está instalada en este equipo.' });
         return;
       }
       const bytes = await readInstalledFontBytes(entry);
-      res.setHeader('Content-Type', entry.format === 'otf' ? 'font/otf' : 'font/ttf');
+      const contentType = entry.format === 'otf' ? 'font/otf' : entry.format === 'ttc' ? 'font/collection' : 'font/ttf';
+      res.setHeader('Content-Type', contentType);
       res.setHeader('X-GDO-System-Font', entry.familyKey);
       res.setHeader('Cache-Control', 'public, max-age=3600');
       res.send(bytes);

@@ -19,7 +19,7 @@ export interface InstalledFont {
   bold: boolean;
   italic: boolean;
   path: string;
-  format: 'ttf' | 'otf';
+  format: 'ttf' | 'otf' | 'ttc';
 }
 
 interface FontCatalog {
@@ -51,6 +51,7 @@ export function parseInstalledName(displayName: string): { family: string; bold:
     { re: /\s+(bold\s*italic|bolditalic|boldoblique|negrita\s*cursiva)$/i, bold: true, italic: true },
     { re: /\s+(italic|oblique|cursiva)$/i, bold: false, italic: true },
     { re: /\s+(bold|negrita)$/i, bold: true, italic: false },
+    { re: /\s+(regular|normal)$/i, bold: false, italic: false },
   ];
   for (const pattern of patterns) {
     if (pattern.re.test(family)) {
@@ -175,12 +176,13 @@ function parseRegistryLines(lines: string[], catalog: FontCatalog): void {
   for (const line of lines) {
     const match = line.match(/^\s*(.+?)\s+REG_SZ\s+(.+?)\s*$/);
     if (!match) continue;
-    const displayName = cleanDisplayName(match[1]!);
+    const displayName = cleanDisplayName(match[1]!).split('&')[0]!.trim();
     const fileValue = match[2]!;
-    if (!displayName || displayName.includes('&')) continue;
+    if (!displayName) continue;
     const ext = extname(fileValue).toLowerCase();
-    // Las colecciones .ttc necesitan seleccionar una cara y .fon no son TrueType.
-    if (ext !== '.ttf' && ext !== '.otf') continue;
+    // .ttc (colecciones, p. ej. Cambria & Cambria Math): se sirve la colección y
+    // HarfBuzz extrae/subsetea la primera cara; .fon/.pfm no son TrueType.
+    if (ext !== '.ttf' && ext !== '.otf' && ext !== '.ttc') continue;
     const fontPath = resolveFontPath(fileValue);
     if (!fontPath) continue;
 
@@ -194,7 +196,7 @@ function parseRegistryLines(lines: string[], catalog: FontCatalog): void {
       bold: parsed.bold,
       italic: parsed.italic,
       path: fontPath,
-      format: ext === '.otf' ? 'otf' : 'ttf',
+      format: ext === '.otf' ? 'otf' : ext === '.ttc' ? 'ttc' : 'ttf',
     };
     const key = `${familyKey}|${entry.bold ? 1 : 0}|${entry.italic ? 1 : 0}`;
     if (!catalog.byKey.has(key)) catalog.byKey.set(key, entry);
@@ -226,15 +228,46 @@ export function clearFontCatalogCache(): void {
 
 const WEIGHT_SUFFIXES = /(extrabold|ultrabold|semibold|demibold|semilight|light|black|heavy|medium|narrow|condensed)$/;
 
+export interface InstalledFontFamily {
+  family: string;
+  styles: { regular: boolean; bold: boolean; italic: boolean; boldItalic: boolean };
+}
+
+const EXCLUDED_FAMILY = /wingdings|webdings|symbol|marlett|mtextra|segmdl2|segoeuiemoji|seguiemj|seguisym|holomdl2|fluenticons|mdl2|icons|emoji|math/;
+
+/** Familias tipográficas instaladas (las que aparecen en Word), con sus estilos disponibles. */
+export async function listInstalledFontFamilies(): Promise<InstalledFontFamily[]> {
+  const catalog = await getFontCatalog();
+  const groups = new Map<string, InstalledFontFamily>();
+  for (const entry of catalog.entries) {
+    if (entry.family.startsWith('@') || EXCLUDED_FAMILY.test(entry.familyKey)) continue;
+    let group = groups.get(entry.familyKey);
+    if (!group) {
+      group = {
+        family: entry.family.replace(/^@/, ''),
+        styles: { regular: false, bold: false, italic: false, boldItalic: false },
+      };
+      groups.set(entry.familyKey, group);
+    }
+    const style = entry.bold ? (entry.italic ? 'boldItalic' : 'bold') : entry.italic ? 'italic' : 'regular';
+    group.styles[style] = true;
+    if (style === 'regular') group.family = entry.family.replace(/^@/, '');
+  }
+  return [...groups.values()].sort((a, b) => a.family.localeCompare(b.family, 'es', { sensitivity: 'base' }));
+}
+
 /**
- * Busca una fuente instalada en Windows para el nombre BaseFont de un PDF y los
- * estilos deseados (negrita/cursiva). Si el estilo pedido no existe para una
- * variante de peso (p. ej. Calibri Light + negrita), prueba con la familia base.
+ * Busca una fuente instalada en Windows para el nombre BaseFont de un PDF (o
+ * una familia elegida en el editor) y los estilos deseados. Si el estilo pedido
+ * no existe para una variante de peso (p. ej. Calibri Light + negrita), prueba
+ * con la familia base. Con `allowStyleFallback`, si la fuente elegida no tiene
+ * ese estilo (p. ej. Tahoma sin cursiva) devuelve la variante más cercana.
  */
 export async function resolveInstalledFont(
   baseFont: string,
   bold: boolean,
   italic: boolean,
+  allowStyleFallback = false,
 ): Promise<InstalledFont | null> {
   const catalog = await getFontCatalog();
   const parsed = parseBaseFont(baseFont);
@@ -247,9 +280,19 @@ export async function resolveInstalledFont(
     if (next === stripped) break;
     stripped = next;
   }
-  for (const key of candidates) {
-    const entry = catalog.byKey.get(`${key}|${bold ? 1 : 0}|${italic ? 1 : 0}`);
-    if (entry) return entry;
+
+  const styles: [boolean, boolean][] = [[bold, italic]];
+  if (allowStyleFallback) {
+    for (const option of [[bold, false], [false, italic], [false, false], [true, false], [true, true], [false, true]] as [boolean, boolean][]) {
+      if (!styles.some(([b, i]) => b === option[0] && i === option[1])) styles.push(option);
+    }
+  }
+
+  for (const [wantedBold, wantedItalic] of styles) {
+    for (const key of candidates) {
+      const entry = catalog.byKey.get(`${key}|${wantedBold ? 1 : 0}|${wantedItalic ? 1 : 0}`);
+      if (entry) return entry;
+    }
   }
   return null;
 }
