@@ -40,6 +40,7 @@ import { useDocument } from '../context/DocumentContext';
 import { usePdfJs } from '../hooks/usePdfJs';
 import {
   addImageOverlays,
+  addImageOverlaysBehind,
   applyTextEdits,
   type FontFamily,
   type ImageOverlayItem,
@@ -617,17 +618,16 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
   const selectedImage = selectedImageId ? (images.find((image) => image.id === selectedImageId) ?? null) : null;
   const pageImages = useMemo(() => images.filter((image) => image.pageIndex === pageIndex), [images, pageIndex]);
-  // Las imágenes «detrás» se pintan bajo la capa de texto; las «delante», encima.
-  // La imagen seleccionada se edita siempre por encima del texto (aunque su
-  // capa final sea «detrás») para que sus tiradores no queden tapados.
+  // Las imágenes «detrás» se pintan bajo el lienzo transparente de la página (y
+  // por tanto debajo del texto original); las «delante», encima de todo.
   const backImages = pageImages.filter((image) => image.layer === 'back');
   const frontImages = pageImages.filter((image) => image.layer === 'front');
+  // Si la imagen seleccionada está «detrás», se dibuja en su capa real y encima
+  // se superpone solo el marco de selección con sus tiradores.
   const editingBackImage =
     selectedImage && selectedImage.layer === 'back' && selectedImage.pageIndex === pageIndex
       ? selectedImage
       : null;
-  const backLayerImages = backImages.filter((image) => image.id !== selectedImageId);
-  const frontLayerImages = editingBackImage ? [...frontImages, editingBackImage] : frontImages;
   const pageWidthPt = pageSize.width || currentBlocks[0]?.pageWidth || 595.28;
   const pageHeightPt = pageSize.height || currentBlocks[0]?.pageHeight || 841.89;
 
@@ -1158,9 +1158,10 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
     await op.run(async (report) => {
       let bytes = file.bytes;
-      // Orden de dibujo: imágenes detrás → texto editado → imágenes delante.
-      if (backItems.length > 0) bytes = await addImageOverlays(bytes, backItems);
+      // El texto editado y las imágenes «delante» se añaden encima del contenido;
+      // las imágenes «detrás» se anteponen a la página para quedar debajo de todo.
       if (payloads.length > 0) bytes = await applyTextEdits(bytes, payloads);
+      if (backItems.length > 0) bytes = await addImageOverlaysBehind(bytes, backItems);
       if (frontItems.length > 0) bytes = await addImageOverlays(bytes, frontItems);
       report(1, 1);
 
@@ -1286,9 +1287,12 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   /**
    * Objeto de imagen sobre la página. La caja ya es la visual (girada); el
    * marco interior se contra-rota para que 90° y 270° intercambien sus lados.
+   * Variantes: «normal» (imagen delante), «back» (imagen detrás, sin marco) y
+   * «overlay» (solo marco y tiradores de la imagen de atrás seleccionada).
    */
-  const renderImageObject = (image: InsertedImage) => {
-    const selected = selectedImageId === image.id;
+  const renderImageObject = (image: InsertedImage, variant: 'normal' | 'back' | 'overlay' = 'normal') => {
+    const overlay = variant === 'overlay';
+    const selected = variant === 'normal' ? selectedImageId === image.id : overlay;
     const dragging = draggingImageId === image.id;
     const quarterTurn = image.rotation === 90 || image.rotation === 270;
     const stageAspect = pageWidthPt / Math.max(1, pageHeightPt);
@@ -1306,8 +1310,8 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     };
     return (
       <div
-        key={image.id}
-        className={`image-object ${selected ? 'is-selected' : ''} ${dragging ? 'is-dragging' : ''}`}
+        key={`${image.id}-${variant}`}
+        className={`image-object ${selected ? 'is-selected' : ''} ${overlay ? 'is-overlay' : ''} ${dragging ? 'is-dragging' : ''}`}
         style={{
           left: `${image.x * 100}%`,
           top: `${image.y * 100}%`,
@@ -1325,17 +1329,19 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
         onPointerCancel={onImagePointerUp}
         onClick={(event) => event.stopPropagation()}
       >
-        <span
-          className="image-object-frame"
-          style={{
-            width: `${frameWidthPct}%`,
-            height: `${frameHeightPct}%`,
-            opacity: image.opacity,
-            transform: `translate(-50%, -50%) rotate(${image.rotation}deg)`,
-          }}
-        >
-          <img src={image.url} alt="" draggable={false} />
-        </span>
+        {overlay ? null : (
+          <span
+            className="image-object-frame"
+            style={{
+              width: `${frameWidthPct}%`,
+              height: `${frameHeightPct}%`,
+              opacity: image.opacity,
+              transform: `translate(-50%, -50%) rotate(${image.rotation}deg)`,
+            }}
+          >
+            <img src={image.url} alt="" draggable={false} />
+          </span>
+        )}
         {selected ? (
           <>
             {(['nw', 'ne', 'sw', 'se'] as ImageHandle[]).map((handle) => (
@@ -1435,6 +1441,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
               <PdfPageCanvas
                 doc={pdfState.doc}
                 pageNumber={pageIndex + 1}
+                transparent
                 onRendered={(info) => {
                   setPageSize((current) =>
                     Math.abs(current.width - info.baseWidthPt) < 0.01 && Math.abs(current.height - info.baseHeightPt) < 0.01
@@ -1574,14 +1581,19 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                 </div>
               ) : null}
 
-              {backLayerImages.length > 0 ? (
+              {backImages.length > 0 ? (
                 <div className="inserted-images-layer is-back" aria-label="Imágenes detrás del texto">
-                  {backLayerImages.map(renderImageObject)}
+                  {backImages.map((image) => renderImageObject(image, 'back'))}
                 </div>
               ) : null}
-              {frontLayerImages.length > 0 ? (
+              {frontImages.length > 0 ? (
                 <div className="inserted-images-layer is-front" aria-label="Imágenes delante del texto">
-                  {frontLayerImages.map(renderImageObject)}
+                  {frontImages.map((image) => renderImageObject(image, 'normal'))}
+                </div>
+              ) : null}
+              {editingBackImage ? (
+                <div className="inserted-images-layer is-editing" aria-label="Marco de selección de la imagen">
+                  {renderImageObject(editingBackImage, 'overlay')}
                 </div>
               ) : null}
 

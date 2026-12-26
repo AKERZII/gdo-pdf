@@ -78,6 +78,8 @@ export interface RenderPageOptions {
   scale?: number;
   dpr?: number;
   background?: string;
+  /** Fondo transparente (sin relleno blanco): permite pintar capas debajo del contenido. */
+  transparent?: boolean;
   signal?: AbortSignal;
 }
 
@@ -126,18 +128,23 @@ export async function renderPageToCanvas(
   canvas.width = pixelWidth;
   canvas.height = pixelHeight;
 
-  const context = canvas.getContext('2d', { alpha: false });
+  const transparent = options.transparent === true;
+  const context = canvas.getContext('2d', { alpha: transparent });
   if (!context) throw new Error('El navegador no pudo preparar el lienzo de vista previa.');
-  context.save();
-  context.fillStyle = options.background ?? '#ffffff';
-  context.fillRect(0, 0, pixelWidth, pixelHeight);
-  context.restore();
+  if (transparent) {
+    context.clearRect(0, 0, pixelWidth, pixelHeight);
+  } else {
+    context.save();
+    context.fillStyle = options.background ?? '#ffffff';
+    context.fillRect(0, 0, pixelWidth, pixelHeight);
+    context.restore();
+  }
 
   const task = page.render({
     canvas,
     canvasContext: context,
     viewport,
-    background: options.background ?? '#ffffff',
+    background: transparent ? 'rgba(0, 0, 0, 0)' : (options.background ?? '#ffffff'),
   });
   const onAbort = () => {
     try {

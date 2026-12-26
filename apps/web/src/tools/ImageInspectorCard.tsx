@@ -140,6 +140,37 @@ export function ImageInspectorCard({
         </div>
       </div>
 
+      <div className="field">
+        <span className="field-label">Capa</span>
+        <div className="image-layer-group" role="group" aria-label="Capa de la imagen respecto al contenido de la página">
+          <button
+            type="button"
+            className={`image-layer-btn ${activeLayer === 'front' ? 'is-active' : ''}`}
+            onClick={() => onLayerChange('front')}
+            aria-pressed={activeLayer === 'front'}
+            title="La imagen se dibuja encima del contenido original de la página"
+          >
+            <BringToFront size={15} aria-hidden="true" />
+            <span>Delante del texto</span>
+          </button>
+          <button
+            type="button"
+            className={`image-layer-btn ${activeLayer === 'back' ? 'is-active' : ''}`}
+            onClick={() => onLayerChange('back')}
+            aria-pressed={activeLayer === 'back'}
+            title="La imagen se dibuja debajo del contenido original de la página"
+          >
+            <SendToBack size={15} aria-hidden="true" />
+            <span>Detrás del texto</span>
+          </button>
+        </div>
+        <p className="field-hint">
+          {activeLayer === 'back'
+            ? 'Debajo del contenido original: el texto y los gráficos del PDF quedan por encima.'
+            : 'Encima del contenido original: tapa lo que quede debajo.'}
+        </p>
+      </div>
+
       <div className="field-row image-size-row">
         <div className="field">
           <label className="field-label" htmlFor="image-width">Ancho</label>
@@ -211,32 +242,6 @@ export function ImageInspectorCard({
             title="Girar a la derecha"
           >
             <RotateCw size={15} />
-          </button>
-        </div>
-      </div>
-
-      <div className="field">
-        <span className="field-label">Capa</span>
-        <div className="image-layer-group" role="group" aria-label="Capa de la imagen respecto al texto editado">
-          <button
-            type="button"
-            className={`image-layer-btn ${activeLayer === 'front' ? 'is-active' : ''}`}
-            onClick={() => onLayerChange('front')}
-            aria-pressed={activeLayer === 'front'}
-            title="La imagen se dibuja delante del texto editado"
-          >
-            <BringToFront size={15} aria-hidden="true" />
-            <span>Delante del texto</span>
-          </button>
-          <button
-            type="button"
-            className={`image-layer-btn ${activeLayer === 'back' ? 'is-active' : ''}`}
-            onClick={() => onLayerChange('back')}
-            aria-pressed={activeLayer === 'back'}
-            title="La imagen se dibuja detrás del texto editado"
-          >
-            <SendToBack size={15} aria-hidden="true" />
-            <span>Detrás del texto</span>
           </button>
         </div>
       </div>

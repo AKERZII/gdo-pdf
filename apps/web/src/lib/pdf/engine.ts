@@ -1,14 +1,18 @@
 import {
+  PDFContentStream,
   PDFDocument,
   PDFName,
   StandardFonts,
   concatTransformationMatrix,
   degrees,
+  drawObject,
   popGraphicsState,
   pushGraphicsState,
   rgb,
+  setGraphicsState,
   type PDFFont,
   type PDFImage,
+  type PDFOperator,
   type PDFPage,
   type RGB,
 } from 'pdf-lib';
@@ -258,20 +262,31 @@ function drawVisualRect(
   }
 }
 
+interface VisualImageMatrix {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+function normalizeQuarterRotation(rotation: number | undefined): 0 | 90 | 180 | 270 {
+  const normalized = ((Math.round((rotation ?? 0) / 90) * 90) % 360 + 360) % 360;
+  return normalized === 90 ? 90 : normalized === 180 ? 180 : normalized === 270 ? 270 : 0;
+}
+
 /**
- * Dibuja una imagen en un rectángulo visual (puntos, desde la esquina superior
- * izquierda) con giro horario de 0/90/180/270 y opacidad. Se calcula la matriz
- * afín del cuadrado unitario de la imagen muestreando tres puntos y
- * traduciéndolos a coordenadas PDF reales, así que también funciona en páginas
- * con /Rotate.
+ * Matriz afín que lleva el cuadrado unitario de la imagen a su posición visual
+ * en puntos (x, y desde arriba), con giro horario de 0/90/180/270. Se muestrean
+ * tres esquinas y se traducen a coordenadas PDF reales con mapVisualPointToPdf,
+ * por lo que funciona igual en páginas con /Rotate.
  */
-function drawVisualImage(
+function visualImageMatrix(
   page: PDFPage,
-  image: PDFImage,
   rect: { x: number; y: number; width: number; height: number },
   rotation: 0 | 90 | 180 | 270,
-  opacity: number,
-): void {
+): VisualImageMatrix {
   const quarterTurn = rotation === 90 || rotation === 270;
   const unrotatedWidth = quarterTurn ? rect.height : rect.width;
   const unrotatedHeight = quarterTurn ? rect.width : rect.height;
@@ -298,17 +313,32 @@ function drawVisualImage(
   const origin = mapCorner(0, 0);
   const right = mapCorner(1, 0);
   const top = mapCorner(0, 1);
+  return {
+    a: right.x - origin.x,
+    b: right.y - origin.y,
+    c: top.x - origin.x,
+    d: top.y - origin.y,
+    e: origin.x,
+    f: origin.y,
+  };
+}
+
+/**
+ * Dibuja una imagen ENCIMA del contenido de la página (se añade al final del
+ * content stream), en el rectángulo visual indicado.
+ */
+function drawVisualImage(
+  page: PDFPage,
+  image: PDFImage,
+  rect: { x: number; y: number; width: number; height: number },
+  rotation: 0 | 90 | 180 | 270,
+  opacity: number,
+): void {
+  const matrix = visualImageMatrix(page, rect, rotation);
   const safeOpacity = Math.max(0, Math.min(1, opacity));
   page.pushOperators(
     pushGraphicsState(),
-    concatTransformationMatrix(
-      right.x - origin.x,
-      right.y - origin.y,
-      top.x - origin.x,
-      top.y - origin.y,
-      origin.x,
-      origin.y,
-    ),
+    concatTransformationMatrix(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f),
   );
   try {
     page.drawImage(image, { x: 0, y: 0, width: 1, height: 1, opacity: safeOpacity });
@@ -747,9 +777,69 @@ export async function addImageOverlays(bytes: Uint8Array, items: ImageOverlayIte
       width: Math.min(1, Math.max(0, item.width)) * vw,
       height: Math.min(1, Math.max(0, item.height)) * vh,
     };
-    const rotation = ((Math.round((item.rotation ?? 0) / 90) * 90) % 360 + 360) % 360;
-    const quarter: 0 | 90 | 180 | 270 = rotation === 90 ? 90 : rotation === 180 ? 180 : rotation === 270 ? 270 : 0;
-    drawVisualImage(page, image, rect, quarter, item.opacity ?? 1);
+    drawVisualImage(page, image, rect, normalizeQuarterRotation(item.rotation), item.opacity ?? 1);
+  }
+  return saveStamped(doc);
+}
+
+/**
+ * Incrusta imágenes DEBAJO del contenido original de la página: antepone un
+ * content stream al principio de /Contents, de modo que el texto, las líneas y
+ * las imágenes que ya tenía el PDF se pintan por encima (como «Detrás del
+ * texto» en Word). El resto de la página no se modifica ni se aplana.
+ */
+export async function addImageOverlaysBehind(bytes: Uint8Array, items: ImageOverlayItem[]): Promise<Uint8Array> {
+  const usable = items.filter((item) => item.bytes.byteLength > 0 && item.width > 0 && item.height > 0);
+  if (usable.length === 0) throw new Error('No hay imágenes que insertar.');
+  const doc = await loadPdfDocument(bytes);
+  const pages = doc.getPages();
+  const operatorsByPage = new Map<number, PDFOperator[]>();
+  for (const item of usable) {
+    const page = pages[item.pageIndex];
+    if (!page) continue;
+    let image: PDFImage;
+    try {
+      image = item.mime === 'image/jpeg' ? await doc.embedJpg(item.bytes) : await doc.embedPng(item.bytes);
+    } catch {
+      throw new Error('No se pudo leer una de las imágenes insertadas. Prueba a convertirla a PNG o JPG.');
+    }
+    const { width: vw, height: vh } = visualGeometry(page);
+    const rect = {
+      x: Math.max(0, item.x) * vw,
+      y: Math.max(0, item.y) * vh,
+      width: Math.min(1, Math.max(0, item.width)) * vw,
+      height: Math.min(1, Math.max(0, item.height)) * vh,
+    };
+    const matrix = visualImageMatrix(page, rect, normalizeQuarterRotation(item.rotation));
+    const opacity = Math.max(0, Math.min(1, item.opacity ?? 1));
+    const xObjectKey = page.node.newXObject('Image', image.ref);
+    const operators = operatorsByPage.get(item.pageIndex) ?? [];
+    operators.push(pushGraphicsState());
+    if (opacity < 0.999) {
+      const gsKey = page.node.newExtGState('GS', doc.context.obj({ Type: 'ExtGState', ca: opacity }));
+      operators.push(setGraphicsState(gsKey));
+    }
+    operators.push(
+      concatTransformationMatrix(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f),
+      drawObject(xObjectKey),
+      popGraphicsState(),
+    );
+    operatorsByPage.set(item.pageIndex, operators);
+  }
+  for (const [pageIndex, operators] of operatorsByPage) {
+    const page = pages[pageIndex];
+    if (!page) continue;
+    page.node.normalize();
+    const stream = PDFContentStream.of(doc.context.obj({}), operators);
+    const streamRef = doc.context.register(stream);
+    const contents = page.node.normalizedEntries().Contents;
+    if (contents) {
+      contents.insert(0, streamRef);
+    } else {
+      const array = doc.context.obj([]);
+      page.node.set(PDFName.of('Contents'), array);
+      array.push(streamRef);
+    }
   }
   return saveStamped(doc);
 }

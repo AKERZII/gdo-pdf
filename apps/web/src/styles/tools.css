@@ -640,14 +640,24 @@
   background: #ffffff;
 }
 
+/* El lienzo de la página se pinta sin fondo (el blanco lo pone el escenario) para
+   que las imágenes «detrás del texto» queden por debajo del contenido original. */
 .text-edit-stage > .pdf-canvas-wrap {
   z-index: 1;
+  background: transparent;
+  pointer-events: none;
 }
 
 .text-blocks-layer {
   position: absolute;
   inset: 0;
   z-index: 2;
+  /* La capa vacía deja pasar el clic (p. ej. a una imagen «detrás»); cada bloque sí lo recibe. */
+  pointer-events: none;
+}
+
+.text-blocks-layer > * {
+  pointer-events: auto;
 }
 
 .text-hit {
@@ -1397,12 +1407,22 @@
   pointer-events: none;
 }
 
+/* Las imágenes «detrás» van bajo el lienzo (z 1) y sobre el fondo blanco del escenario. */
 .inserted-images-layer.is-back {
-  z-index: 1;
+  z-index: 0;
 }
 
 .inserted-images-layer.is-front {
   z-index: 4;
+}
+
+/* Marco de selección (sin imagen) de una imagen que está en la capa de atrás. */
+.inserted-images-layer.is-editing {
+  z-index: 5;
+}
+
+.image-object.is-overlay {
+  background: transparent;
 }
 
 .image-object {

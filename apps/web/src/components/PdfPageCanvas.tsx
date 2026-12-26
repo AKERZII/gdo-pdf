@@ -7,6 +7,8 @@ interface PdfPageCanvasProps {
   pageNumber: number;
   extraRotation?: number;
   lazy?: boolean;
+  /** Fondo transparente para poder colocar capas debajo del contenido de la página. */
+  transparent?: boolean;
   className?: string;
   onRendered?: (info: RenderPageResult) => void;
 }
@@ -17,7 +19,7 @@ type Status = 'idle' | 'loading' | 'ready' | 'error';
  * Renderiza una página real del PDF con PDF.js dentro de un contenedor fluido.
  * Se usa en el editor, en las vistas previas de herramientas y en la portada.
  */
-export function PdfPageCanvas({ doc, pageNumber, extraRotation = 0, lazy = false, className = '', onRendered }: PdfPageCanvasProps) {
+export function PdfPageCanvas({ doc, pageNumber, extraRotation = 0, lazy = false, transparent = false, className = '', onRendered }: PdfPageCanvasProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const onRenderedRef = useRef(onRendered);
@@ -78,6 +80,7 @@ export function PdfPageCanvas({ doc, pageNumber, extraRotation = 0, lazy = false
       pageNumber,
       canvas,
       extraRotation,
+      transparent,
       targetWidthCss: width,
       dpr: Math.min(window.devicePixelRatio || 1, 2),
       signal: controller.signal,
@@ -99,7 +102,7 @@ export function PdfPageCanvas({ doc, pageNumber, extraRotation = 0, lazy = false
       active = false;
       controller.abort();
     };
-  }, [doc, pageNumber, extraRotation, width, visible]);
+  }, [doc, pageNumber, extraRotation, transparent, width, visible]);
 
   const showShimmer = Boolean(doc) && (status === 'idle' || status === 'loading') && !error;
 
