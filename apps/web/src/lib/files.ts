@@ -29,11 +29,24 @@ export function sanitizeFileName(name: string): string {
   return name.replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim();
 }
 
-export function downloadBlob(blob: Blob, filename: string): void {
+export async function downloadBlob(blob: Blob, filename: string): Promise<void> {
+  const safeName = sanitizeFileName(filename);
+  // En la app de escritorio se usa el diálogo nativo «Guardar como».
+  const desktop = typeof window !== 'undefined' ? window.gdoDesktop : undefined;
+  if (desktop?.saveFile) {
+    try {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      await desktop.saveFile(safeName, bytes);
+      return;
+    } catch {
+      // Si el diálogo nativo falla, se continúa con la descarga del navegador.
+    }
+  }
+
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = sanitizeFileName(filename);
+  anchor.download = safeName;
   anchor.rel = 'noopener';
   anchor.style.display = 'none';
   document.body.appendChild(anchor);

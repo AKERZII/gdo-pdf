@@ -6,17 +6,21 @@
   "type": "module",
   "workspaces": [
     "apps/web",
-    "apps/server"
+    "apps/server",
+    "apps/desktop"
   ],
   "scripts": {
     "dev": "concurrently -k -n servidor,web -c yellow,cyan \"npm:dev:server\" \"npm:dev:web\"",
     "dev:server": "npm --workspace @gdo-pdf/server run dev",
     "dev:web": "npm --workspace @gdo-pdf/web run dev",
-    "build": "npm --workspace @gdo-pdf/web run build && npm --workspace @gdo-pdf/server run build",
+    "build": "npm --workspace @gdo-pdf/web run build && npm --workspace @gdo-pdf/server run build && npm --workspace @gdo-pdf/desktop run build",
     "start": "npm --workspace @gdo-pdf/server run start",
-    "typecheck": "npm --workspace @gdo-pdf/web run typecheck && npm --workspace @gdo-pdf/server run typecheck",
+    "typecheck": "npm --workspace @gdo-pdf/web run typecheck && npm --workspace @gdo-pdf/server run typecheck && npm --workspace @gdo-pdf/desktop run typecheck",
     "test": "npm --workspace @gdo-pdf/server run test",
-    "demo:pdf": "node scripts/make-demo.mjs"
+    "demo:pdf": "node scripts/make-demo.mjs",
+    "desktop": "npm --workspace @gdo-pdf/desktop run dev",
+    "desktop:start": "npm --workspace @gdo-pdf/desktop run start",
+    "desktop:dist": "npm run build && npm --workspace @gdo-pdf/desktop run dist"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"

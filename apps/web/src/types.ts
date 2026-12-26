@@ -80,6 +80,8 @@ declare global {
       runtime: 'desktop';
       platform: 'windows' | 'macos' | 'linux';
       version?: string;
+      /** Diálogo nativo «Guardar como» en la app de escritorio. */
+      saveFile?: (suggestedName: string, bytes: Uint8Array) => Promise<{ saved: boolean; path?: string }>;
     };
   }
 }

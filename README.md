@@ -17,7 +17,8 @@ La identidad visual parte del logotipo real de GDO (las letras G y D en azul y e
 - ✅ **Cero base de datos**: ni SQL, ni NoSQL, ni almacenamiento de archivos, ni sesiones persistentes.
 - ✅ **Actualizaciones remotas** con manifiesto firmado Ed25519, verificación de firma, comparación semver y activos por plataforma.
 - ✅ **Preparado para escritorio**: runtime detectable (`window.gdoDesktop`), API de actualizaciones por plataforma y guía de empaquetado.
-- ⏳ **App de escritorio**: no incluida todavía; es la siguiente fase (ver [`docs/escritorio.md`](docs/escritorio.md)).
+- ✅ **App de escritorio (Electron)** en `apps/desktop`: ventana nativa, backend local en `127.0.0.1`, diálogo nativo «Guardar como», instancia única e instalador NSIS para Windows (`npm run desktop:dist`).
+- ⏳ **Firma de código y actualizador automático**: pendientes (ver [`docs/escritorio.md`](docs/escritorio.md)).
 
 | Inicio | Editor de páginas |
 | --- | --- |
@@ -67,10 +68,12 @@ Scripts de la raíz:
 | Script | Qué hace |
 | --- | --- |
 | `npm run dev` | Levanta backend (`tsx watch`) y frontend (Vite) a la vez. |
-| `npm run build` | Typecheck + build de la web y compilación del servidor. |
+| `npm run build` | Typecheck + build de la web, compilación del servidor y paquete de escritorio. |
 | `npm start` | Sirve la web compilada y la API desde el servidor Express. |
-| `npm run typecheck` | TypeScript estricto en web y servidor. |
+| `npm run typecheck` | TypeScript estricto en web, servidor y escritorio. |
 | `npm test` | Tests del backend (firma, semver, API, cache, errores). |
+| `npm run desktop` | Compila y abre la app de escritorio (Electron) en desarrollo. |
+| `npm run desktop:dist` | Compila y genera el instalador NSIS de Windows en `apps/desktop/release/`. |
 | `npm run demo:pdf` | Regenera el PDF de ejemplo de la portada (`apps/web/public/demo/ejemplo-informe.pdf`). |
 
 ## Despliegue local en Windows (este PC)
@@ -122,8 +125,16 @@ gdo-pdf/
 │     │  ├─ app.ts               # Rutas API, cabeceras, estáticos y fallback SPA
 │     │  ├─ config.ts            # Variables de entorno y clave pública demo
 │     │  ├─ index.ts             # Arranque y cierre ordenado
+│     │  ├─ systemFonts.ts       # Catálogo de fuentes instaladas en Windows (Word)
 │     │  └─ updates/             # Manifiesto, verificación Ed25519 y servicio con caché
 │     └─ test/updates.test.ts    # Tests con node:test
+│  └─ desktop/                   # App de escritorio (Electron + electron-builder)
+│     ├─ src/main.ts             # Ventana, servidor local 127.0.0.1, IPC, seguridad
+│     ├─ src/preload.ts          # window.gdoDesktop + diálogo nativo de guardado
+│     ├─ scripts/build.mjs       # Empaqueta main/preload (backend incluido) con esbuild
+│     ├─ electron-builder.yml    # Instalador NSIS (Windows) y configuración base mac/Linux
+│     └─ build/icon.ico|png      # Icono de la app
+├─ .github/workflows/desktop.yml # CI: instalador Windows al lanzar el workflow o tag v*
 ├─ scripts/
 │  ├─ deploy-local.ps1           # Compila, configura autoarranque, arranca y crea acceso directo
 │  ├─ serve-local.ps1            # Servidor en segundo plano (lo usa el autoarranque)
@@ -141,7 +152,7 @@ gdo-pdf/
 │  ├─ escritorio.md
 │  └─ capturas/
 ├─ .env.example
-└─ package.json                  # Workspaces npm: apps/web y apps/server
+└─ package.json                  # Workspaces npm: apps/web, apps/server y apps/desktop
 ```
 
 Más detalle en [`docs/arquitectura.md`](docs/arquitectura.md).
@@ -229,15 +240,22 @@ Además, la interfaz web se verificó en navegador real (Chromium) a 1440, 1024 
 - Documentos muy grandes (más de ~200 páginas o cientos de MB) pueden consumir bastante memoria, ya que todo el procesamiento es local.
 - El feed incluido es de demostración; no hay un servidor de actualizaciones público aprovisionado.
 
-## Próximo paso: escritorio
+## App de escritorio (Electron)
 
-La base ya está preparada:
+La app de escritorio vive en `apps/desktop` y reutiliza la web y el backend actuales:
 
-- La UI detecta `window.gdoDesktop = { runtime: 'desktop', platform, version }` y consulta `/api/updates/check?runtime=desktop&platform=…`.
-- El backend devuelve el activo correspondiente a la plataforma y distingue el origen del feed.
-- Las rutas de la SPA funcionan con `BrowserRouter` tanto en servidor como en un futuro contenedor que sirva `apps/web/dist`.
+```powershell
+npm install
+npm run build
+npm run desktop        # abre la ventana de Electron
+npm run desktop:dist   # genera apps/desktop/release/GDO-PDF-Setup-1.0.0.exe
+```
 
-Recomendación y pasos concretos (Electron reutilizando el backend actual o Tauri 2 con el plugin updater) en [`docs/escritorio.md`](docs/escritorio.md).
+- Arranca Express dentro del proceso principal en `127.0.0.1` con un puerto libre (nunca queda expuesto a la red) y carga la web compilada.
+- Inyecta `window.gdoDesktop = { runtime: 'desktop', platform, version }`, por lo que Actualizaciones muestra «Escritorio · Windows».
+- Los botones de descarga usan el diálogo nativo **Guardar como** (`dialog.showSaveDialog`); en web se mantiene la descarga del navegador.
+- Seguridad: `contextIsolation`, `sandbox`, sin `nodeIntegration`, navegación restringida al origen local y enlaces externos abiertos fuera de la app.
+- El empaquetado NSIS está probado en Windows x64; la firma de código y el actualizador automático quedan pendientes. Detalles y roadmap en [`docs/escritorio.md`](docs/escritorio.md).
 
 ## Créditos
 

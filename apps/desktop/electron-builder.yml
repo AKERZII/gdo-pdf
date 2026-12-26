@@ -1,0 +1,48 @@
+appId: com.galvanizadoradeoccidente.gdopdf
+productName: GDO PDF
+electronVersion: 45.8.2
+copyright: Copyright © 2026 Galvanizadora De Occidente
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**
+  - package.json
+extraResources:
+  - from: ../web/dist
+    to: web
+  - from: ../../updates
+    to: updates
+    filter:
+      - feed.json
+      - manifest.json
+asar: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: GDO-PDF-Setup-${version}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: GDO PDF
+  uninstallDisplayName: GDO PDF
+  deleteAppDataOnUninstall: false
+mac:
+  target:
+    - dmg
+    - zip
+  icon: build/icon.png
+  category: public.app-category.productivity
+linux:
+  target:
+    - AppImage
+    - deb
+  icon: build/icon.png
+  category: Office
+  maintainer: Galvanizadora De Occidente

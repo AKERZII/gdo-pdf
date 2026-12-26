@@ -1,6 +1,8 @@
 node_modules/
 dist/
 logs/
+apps/desktop/release/
+apps/desktop/out/
 .env
 .env.local
 updates/signing-key.pem
@@ -9,4 +11,5 @@ updates/signing-key.pub.pem
 .DS_Store
 .taste-skill/
 .playwright/
+.playwright-mcp/
 coverage/

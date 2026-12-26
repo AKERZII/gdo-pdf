@@ -1,8 +1,8 @@
 # De GDO PDF web a aplicación de escritorio
 
-GDO PDF es la herramienta de documentos de **Galvanizadora De Occidente**. La versión web ya está construida para dar este salto sin reescribir el editor. Esta guía explica qué hay preparado, qué falta y dos caminos concretos: **Electron** (más rápido y reutiliza el backend tal cual) o **Tauri 2** (binario más pequeño, más trabajo de integración).
+GDO PDF es la herramienta de documentos de **Galvanizadora De Occidente**. La versión web y el contenedor de escritorio comparten el mismo editor: la app de escritorio (**Electron**) reutiliza el backend Express y la web compilada sin reescribir nada del procesamiento de PDF. Esta guía explica qué hay implementado, cómo compilarlo y qué falta para publicar (firma de código y actualizador automático).
 
-> **Estado:** la app de escritorio **no está incluida todavía** en el repositorio. Todo lo que hay aquí es el contrato y el plan de implementación para la siguiente fase.
+> **Estado:** `apps/desktop` ya incluye una app Electron funcional para Windows (ventana, backend local en `127.0.0.1`, `window.gdoDesktop`, diálogos nativos de guardado, instancia única y empaquetado NSIS). Quedan pendientes la firma de código, el actualizador automático y la asociación de archivos `.pdf`.
 
 ## Lo que ya está preparado
 
@@ -16,14 +16,47 @@ GDO PDF es la herramienta de documentos de **Galvanizadora De Occidente**. La ve
 | `GDO_UPDATE_FEED_URL`, `GDO_UPDATE_LOCAL_FEED`, `GDO_WEB_DIR` | Permiten apuntar el backend a recursos empaquetados o a un CDN. |
 | `window.gdoDesktop` y `docs/actualizaciones.md` | Contrato de actualización ya definido y probado en el backend. |
 
+## Implementación actual (`apps/desktop`)
+
+```text
+apps/desktop/
+├─ package.json            # workspace @gdo-pdf/desktop (electron + electron-builder + esbuild)
+├─ electron-builder.yml    # Windows NSIS x64; configuración base macOS/Linux
+├─ build/icon.ico|png      # icono de la app (logotipo real de GDO)
+├─ scripts/build.mjs       # empaqueta main/preload con esbuild (backend incluido)
+└─ src/
+   ├─ main.ts              # ventana, servidor Express en 127.0.0.1:0, IPC, seguridad
+   └─ preload.ts           # contextBridge: window.gdoDesktop + saveFile nativo
+```
+
+- **Backend dentro de la app:** `scripts/build.mjs` empaqueta `main.ts` junto con `apps/server` y sus dependencias en `dist/main.mjs`. El instalador no necesita Node.js ni `node_modules`.
+- **Servidor local:** Express escucha en `127.0.0.1` con puerto efímero (nunca `0.0.0.0`) y sirve `apps/web/dist` (en el paquete, `resources/web`).
+- **`window.gdoDesktop`:** el preload lo inyecta con `{ runtime: 'desktop', platform, version }`; la UI ya muestra «Escritorio · Windows» y consulta el feed firmado con `runtime=desktop`.
+- **Guardado nativo:** `downloadBlob()` en `apps/web/src/lib/files.ts` detecta `window.gdoDesktop.saveFile` y abre el diálogo «Guardar como» de Electron (`dialog.showSaveDialog`). Si el usuario cancela, no se descarga nada. En web sigue funcionando la descarga clásica.
+- **Seguridad:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, navegación limitada al origen local, ventanas externas solo `https://` en el navegador del sistema, sin webviews.
+- **Instancia única** y menú de aplicación oculto en Windows/Linux.
+- **Recursos empaquetados:** `resources/web` (web compilada), `resources/updates/feed.json` y `manifest.json`. La clave privada de firma nunca se incluye.
+- **CI:** `.github/workflows/desktop.yml` compila el instalador NSIS en Windows al lanzar el workflow o al empujar un tag `v*` y lo sube como artefacto.
+
+### Comandos
+
+```powershell
+npm install
+npm run build            # web + servidor + escritorio
+npm run desktop          # compila y abre la ventana de Electron en desarrollo
+npm run desktop:dist     # compila y genera el instalador NSIS en apps/desktop/release/
+```
+
+- Instalador Windows: `apps/desktop/release/GDO-PDF-Setup-1.0.0.exe` (sin firmar todavía: Windows puede mostrar SmartScreen).
+- Versión de Electron fijada en `45.8.2` (exacta, requerida por electron-builder).
+- En desarrollo la ventana usa `apps/web/dist` (ejecuta `npm run build` o `npm run desktop` antes). Para iterar el frontend con Vite se puede usar `npm run dev` y probar en el navegador; el contenedor Electron carga siempre la web compilada.
+
 ## Lo que falta para escritorio
 
-1. Un contenedor (`apps/desktop`) que cree la ventana y arranque el backend local.
-2. Inyectar `window.gdoDesktop` con la plataforma y la versión instalada.
-3. Sustituir las descargas del navegador por diálogos nativos de guardado (opcional pero recomendable).
-4. Un actualizador que descargue, verifique e instale.
-5. Empaquetado, firma de código y notarización (Windows Authenticode, macOS Developer ID + notarización, Linux paquetes).
-6. Asociación de archivos `.pdf`, instancia única y menú de aplicación.
+1. Firma de código (Authenticode en Windows; Developer ID + notarización en macOS).
+2. Actualizador automático: hoy «Descargar actualización» abre el enlace HTTPS del activo en el navegador del sistema. El siguiente paso es descargar el instalador por IPC, verificar SHA-256/tamaño del activo firmado y lanzarlo (o integrar `electron-updater`).
+3. Asociación de archivos `.pdf` («Abrir con…») y menú nativo completo.
+4. Probar y firmar los paquetes de macOS y Linux (configuración base ya incluida en `electron-builder.yml`).
 
 ## Opción A (recomendada): Electron reutilizando el backend
 
