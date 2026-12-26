@@ -1,0 +1,12 @@
+node_modules/
+dist/
+logs/
+.env
+.env.local
+updates/signing-key.pem
+updates/signing-key.pub.pem
+*.log
+.DS_Store
+.taste-skill/
+.playwright/
+coverage/

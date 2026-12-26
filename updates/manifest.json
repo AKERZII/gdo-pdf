@@ -1,0 +1,13 @@
+{
+  "version": "1.0.0",
+  "channel": "stable",
+  "releasedAt": "2026-12-25T12:00:00.000Z",
+  "notes": [
+    "Primera versión de GDO PDF: 15 herramientas para organizar, editar, firmar y convertir documentos.",
+    "Incluye Editar texto: haz clic sobre un texto existente del PDF para reescribirlo con formato, como en un procesador de textos.",
+    "Procesamiento local en el navegador: los archivos no se suben ni se guardan en ningún servidor.",
+    "Sin base de datos, sin cuentas y sin historial de documentos.",
+    "Comprobación de actualizaciones con manifiesto remoto y firma Ed25519."
+  ],
+  "assets": {}
+}

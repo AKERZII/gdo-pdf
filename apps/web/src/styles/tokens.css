@@ -1,0 +1,74 @@
+:root {
+  --font-ui: 'Manrope Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-display: 'Newsreader Variable', Georgia, 'Times New Roman', serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --font-hand: 'Caveat', 'Segoe Script', cursive;
+
+  /* Escala principal: grises neutros */
+  --ink-950: #0c0c0e;
+  --ink-900: #151517;
+  --ink-850: #1c1d20;
+  --ink-800: #242529;
+  --ink-700: #313338;
+  --ink-600: #43464c;
+
+  --paper: #f3f4f6;
+  --paper-deep: #e4e6e9;
+  --surface: #ffffff;
+  --surface-2: #f8f9fa;
+  --surface-3: #eef0f2;
+
+  --line: #e2e4e8;
+  --line-strong: #c7cbd2;
+
+  --text: #18191b;
+  --text-soft: #45484e;
+  --muted: #6b7079;
+  --faint: #9a9fa8;
+
+  /* Acento secundario 1: azul del logotipo GDO */
+  --brand-blue: #0063b3;
+  --brand-red: #ee1c3c;
+  --blue: #0063b3;
+  --blue-hover: #0b76cc;
+  --blue-ink: #004e8f;
+  --blue-soft: #e3f1fb;
+  --blue-softer: #f2f9fe;
+  --blue-border: #b3d6ef;
+
+  /* Acento secundario 2: rojo del logotipo GDO */
+  --red: #ee1c3c;
+  --red-hover: #ff3c59;
+  --red-ink: #b3142f;
+  --red-soft: #fde7ea;
+  --red-softer: #fff4f6;
+  --red-border: #f5bfc8;
+
+  /* Gris auxiliar para tintes de iconos */
+  --neutral-soft: #eceef1;
+  --neutral-ink: #40434a;
+
+  --accent: var(--blue);
+  --accent-hover: var(--blue-hover);
+  --accent-ink: var(--blue-ink);
+  --accent-soft: var(--blue-soft);
+  --accent-softer: var(--blue-softer);
+
+  --danger: var(--red);
+  --danger-soft: var(--red-soft);
+
+  --focus-ring: rgba(0, 99, 179, 0.45);
+
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --radius-xl: 30px;
+
+  --shadow-sm: 0 1px 2px rgba(12, 12, 14, 0.05), 0 1px 1px rgba(12, 12, 14, 0.03);
+  --shadow-md: 0 12px 32px -16px rgba(12, 12, 14, 0.24), 0 2px 6px rgba(12, 12, 14, 0.05);
+  --shadow-lg: 0 30px 74px -30px rgba(12, 12, 14, 0.4), 0 8px 20px -12px rgba(12, 12, 14, 0.18);
+
+  --ease: cubic-bezier(0.22, 0.8, 0.3, 1);
+  --sidebar-w: 274px;
+  --topbar-h: 66px;
+}

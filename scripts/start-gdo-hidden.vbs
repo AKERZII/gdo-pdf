@@ -1,0 +1,8 @@
+Option Explicit
+' Lanzador silencioso de GDO PDF para el arranque de Windows.
+Dim fso, shell, root, cmd
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set shell = CreateObject("WScript.Shell")
+root = fso.GetParentFolderName(fso.GetParentFolderName(WScript.ScriptFullName))
+cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & root & "\scripts\serve-local.ps1"""
+shell.Run cmd, 0, False
