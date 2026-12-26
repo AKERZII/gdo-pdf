@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -19,6 +19,7 @@ import { Button } from '../components/Button';
 import { useEditor } from '../context/EditorContext';
 import { useUpdate } from '../context/UpdateContext';
 import { useToast } from '../context/ToastContext';
+import { formatBytes } from '../lib/files';
 
 function formatDate(value: string | undefined | null): string {
   if (!value) return '—';
@@ -39,6 +40,21 @@ export function UpdatesPage() {
   const { flushIfDirty } = useEditor();
   const { data, loading, error, refresh, runtime, appVersion } = useUpdate();
   const [manualBusy, setManualBusy] = useState(false);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<DesktopUpdateProgress | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const progressSubscription = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      const desktop = window.gdoDesktop;
+      if (progressSubscription.current !== null && desktop?.offUpdateProgress) {
+        desktop.offUpdateProgress(progressSubscription.current);
+        progressSubscription.current = null;
+      }
+    },
+    [],
+  );
 
   const checkNow = async () => {
     setManualBusy(true);
@@ -47,9 +63,56 @@ export function UpdatesPage() {
     notify({ title: 'Comprobación terminada', description: 'Se ha consultado el manifiesto firmado de actualizaciones.', variant: 'info' });
   };
 
+  const installDesktopUpdate = async () => {
+    const asset = data?.asset;
+    const desktop = window.gdoDesktop;
+    if (!asset) return;
+    if (!desktop?.installUpdate) {
+      window.open(asset.url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    setUpdateBusy(true);
+    setUpdateError(null);
+    setUpdateProgress({ phase: 'downloading', received: 0, total: asset.size });
+    if (desktop.onUpdateProgress) {
+      progressSubscription.current = desktop.onUpdateProgress((progress) => setUpdateProgress(progress));
+    }
+    try {
+      await desktop.installUpdate({ url: asset.url, sha256: asset.sha256, size: asset.size });
+      // La app se cierra y el instalador la vuelve a abrir; se mantiene el estado «Instalando…».
+    } catch (caught) {
+      const raw = caught instanceof Error ? caught.message : String(caught);
+      const message =
+        raw
+          .replace(/^Error invoking remote method '[^']+':\s*/i, '')
+          .replace(/^Error:\s*/i, '')
+          .trim() || 'No se pudo instalar la actualización.';
+      setUpdateError(message);
+      setUpdateBusy(false);
+      setUpdateProgress(null);
+      notify({ title: 'No se pudo actualizar', description: message, variant: 'error' });
+      if (progressSubscription.current !== null && desktop.offUpdateProgress) {
+        desktop.offUpdateProgress(progressSubscription.current);
+        progressSubscription.current = null;
+      }
+    }
+  };
+
   const hasUpdate = data?.status === 'update-available';
   const busy = loading || manualBusy;
   const currentVersion = data?.currentVersion ?? appVersion;
+  const downloadPercent =
+    updateProgress?.phase === 'downloading' && updateProgress.total && updateProgress.total > 0
+      ? Math.min(100, Math.round(((updateProgress.received ?? 0) / updateProgress.total) * 100))
+      : null;
+  const phaseLabel =
+    updateProgress?.phase === 'downloading'
+      ? `Descargando actualización… ${formatBytes(updateProgress.received ?? 0)} de ${formatBytes(updateProgress.total ?? 0)}`
+      : updateProgress?.phase === 'verifying'
+        ? 'Verificando la firma SHA-256 del instalador…'
+        : updateProgress?.phase === 'installing'
+          ? 'Instalando la actualización y reiniciando GDO PDF…'
+          : '';
 
   return (
     <div className="updates-page">
@@ -118,7 +181,7 @@ export function UpdatesPage() {
                       {data.asset
                         ? runtime.runtime === 'web'
                           ? 'Recarga la página para cargar la última versión web. Tus documentos abiertos se cerrarán; descárgalos antes si lo necesitas.'
-                          : `Hay un paquete para ${platformLabel(runtime.runtime, runtime.platform)}. El instalador debe descargarse por HTTPS y comprobar su SHA-256 antes de ejecutarlo.`
+                          : `La actualización se descargará desde GitHub Releases, se verificará su SHA-256 y se instalará automáticamente. GDO PDF se reiniciará al terminar.`
                         : 'El manifiesto aún no incluye un paquete para tu plataforma. Puedes consultar las notas de la versión mientras tanto.'}
                     </p>
                   </div>
@@ -128,11 +191,54 @@ export function UpdatesPage() {
                         Recargar para actualizar
                       </Button>
                     ) : (
-                      <a className="btn btn-primary btn-md" href={data.asset.url} target="_blank" rel="noopener noreferrer">
-                        <Download size={17} aria-hidden="true" />
-                        <span>Descargar actualización</span>
-                      </a>
+                      <div className="update-install-actions">
+                        <Button
+                          variant="primary"
+                          icon={<Download size={17} />}
+                          loading={updateBusy}
+                          disabled={updateBusy}
+                          onClick={() => void installDesktopUpdate()}
+                        >
+                          {updateBusy ? 'Actualizando…' : 'Actualizar ahora'}
+                        </Button>
+                        {!updateBusy ? (
+                          <a className="update-manual-link" href={data.asset.url} target="_blank" rel="noopener noreferrer">
+                            Descargar manualmente
+                          </a>
+                        ) : null}
+                      </div>
                     )
+                  ) : null}
+                </div>
+              ) : null}
+
+              {runtime.runtime === 'desktop' && (updateProgress || updateError) ? (
+                <div
+                  className={`update-install-feedback ${updateError ? 'is-error' : ''}`}
+                  role={updateError ? 'alert' : 'status'}
+                  aria-live="polite"
+                >
+                  {updateError ? (
+                    <>
+                      <strong>No se pudo instalar la actualización</strong>
+                      <p>{updateError}</p>
+                      {data?.asset ? (
+                        <a className="update-manual-link" href={data.asset.url} target="_blank" rel="noopener noreferrer">
+                          Descargar el instalador manualmente
+                        </a>
+                      ) : null}
+                    </>
+                  ) : updateProgress ? (
+                    <>
+                      <div className="update-install-head">
+                        <span>{phaseLabel}</span>
+                        {downloadPercent !== null ? <strong>{downloadPercent} %</strong> : null}
+                      </div>
+                      <div className="update-install-bar" aria-hidden="true">
+                        <span style={{ width: `${downloadPercent ?? 12}%` }} />
+                      </div>
+                      <p className="field-hint">La aplicación se cerrará y volverá a abrirse automáticamente al terminar.</p>
+                    </>
                   ) : null}
                 </div>
               ) : null}

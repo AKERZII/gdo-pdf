@@ -1,6 +1,8 @@
 import { app, BrowserWindow, Menu, dialog, ipcMain, shell } from 'electron';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, open, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
-import { writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp, createDefaultUpdateService } from '../../server/src/app.ts';
@@ -58,6 +60,101 @@ async function startLocalServer(): Promise<number> {
   return address.port;
 }
 
+interface UpdateAsset {
+  url: string;
+  sha256: string;
+  size: number;
+}
+
+type UpdateProgressPhase = 'downloading' | 'verifying' | 'installing';
+
+interface UpdateProgress {
+  phase: UpdateProgressPhase;
+  received?: number;
+  total?: number;
+}
+
+let updateBusy = false;
+
+function parseUpdateAsset(payload: unknown): UpdateAsset {
+  if (!payload || typeof payload !== 'object') throw new Error('Datos de actualización no válidos.');
+  const candidate = payload as Record<string, unknown>;
+  const url = typeof candidate.url === 'string' ? candidate.url : '';
+  const sha256 = typeof candidate.sha256 === 'string' ? candidate.sha256.toLowerCase() : '';
+  const size = typeof candidate.size === 'number' ? candidate.size : Number.NaN;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('La URL de la actualización no es válida.');
+  }
+  const localHttp = parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+  if (parsed.protocol !== 'https:' && !localHttp) {
+    throw new Error('La actualización debe descargarse por HTTPS.');
+  }
+  if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('El hash SHA-256 de la actualización no es válido.');
+  if (!Number.isSafeInteger(size) || size <= 0 || size > 1024 * 1024 * 1024) {
+    throw new Error('El tamaño de la actualización no es válido.');
+  }
+  return { url, sha256, size };
+}
+
+async function downloadUpdate(asset: UpdateAsset, onProgress: (progress: UpdateProgress) => void): Promise<string> {
+  const url = new URL(asset.url);
+  const updatesDir = join(app.getPath('temp'), 'gdo-pdf-updates');
+  await mkdir(updatesDir, { recursive: true });
+  const rawName = decodeURIComponent(url.pathname.split('/').filter(Boolean).pop() ?? 'GDO-PDF-Setup.exe');
+  const safeName = rawName.replace(/[^\w.\-]+/g, '_');
+  const target = join(updatesDir, safeName.toLowerCase().endsWith('.exe') ? safeName : `${safeName}.exe`);
+
+  const response = await fetch(asset.url, { redirect: 'follow' });
+  if (!response.ok || !response.body) {
+    throw new Error(`No se pudo descargar la actualización (HTTP ${response.status}).`);
+  }
+
+  const handle = await open(target, 'w');
+  const hash = createHash('sha256');
+  let received = 0;
+  let lastEmit = 0;
+  try {
+    const reader = response.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      received += value.byteLength;
+      if (received > asset.size) {
+        throw new Error('El archivo descargado supera el tamaño esperado.');
+      }
+      hash.update(value);
+      await handle.write(value);
+      const now = Date.now();
+      if (now - lastEmit >= 120) {
+        lastEmit = now;
+        onProgress({ phase: 'downloading', received, total: asset.size });
+      }
+    }
+  } catch (error) {
+    await handle.close();
+    await rm(target, { force: true });
+    throw error;
+  }
+  await handle.close();
+  onProgress({ phase: 'downloading', received, total: asset.size });
+
+  if (received !== asset.size) {
+    await rm(target, { force: true });
+    throw new Error(`El tamaño descargado (${received} bytes) no coincide con el esperado (${asset.size} bytes).`);
+  }
+  onProgress({ phase: 'verifying' });
+  const digest = hash.digest('hex');
+  if (digest !== asset.sha256) {
+    await rm(target, { force: true });
+    throw new Error('La verificación SHA-256 de la actualización ha fallado. No se ha instalado nada.');
+  }
+  return target;
+}
+
 function registerIpc(): void {
   ipcMain.on('gdo:info', (event) => {
     event.returnValue = { runtime: 'desktop', platform: PLATFORM, version: app.getVersion() };
@@ -86,6 +183,47 @@ function registerIpc(): void {
     if (result.canceled || !result.filePath) return { saved: false };
     await writeFile(result.filePath, buffer);
     return { saved: true, path: result.filePath };
+  });
+
+  ipcMain.handle('gdo:update:install', async (event, payload: unknown) => {
+    if (updateBusy) throw new Error('Ya hay una actualización en curso.');
+    const asset = parseUpdateAsset(payload);
+    if (!app.isPackaged) {
+      throw new Error('La actualización automática solo está disponible en la aplicación instalada.');
+    }
+    if (process.platform !== 'win32') {
+      throw new Error('La instalación automática está disponible en Windows. Descarga el instalador manualmente.');
+    }
+
+    updateBusy = true;
+    const send = (progress: UpdateProgress): void => {
+      if (!event.sender.isDestroyed()) event.sender.send('gdo:update-progress', progress);
+    };
+
+    try {
+      send({ phase: 'downloading', received: 0, total: asset.size });
+      const installer = await downloadUpdate(asset, send);
+      send({ phase: 'installing' });
+
+      if (process.env.GDO_UPDATE_DRY_RUN === '1') {
+        updateBusy = false;
+        return { started: false, dryRun: true, path: installer };
+      }
+
+      // Instalador NSIS en modo silencioso: --updated espera/cierra la app en ejecución
+      // y --force-run vuelve a abrir GDO PDF al terminar de instalar.
+      const child = spawn(installer, ['/S', '--updated', '--force-run'], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+      setTimeout(() => app.quit(), 650);
+      return { started: true, path: installer };
+    } catch (error) {
+      updateBusy = false;
+      throw error;
+    }
   });
 }
 

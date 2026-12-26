@@ -34,6 +34,7 @@ apps/desktop/
 - **`window.gdoDesktop`:** el preload lo inyecta con `{ runtime: 'desktop', platform, version }`; la UI ya muestra «Escritorio · Windows» y consulta el feed firmado con `runtime=desktop`.
 - **Guardado nativo:** `downloadBlob()` en `apps/web/src/lib/files.ts` detecta `window.gdoDesktop.saveFile` y abre el diálogo «Guardar como» de Electron (`dialog.showSaveDialog`). Si el usuario cancela, no se descarga nada. En web sigue funcionando la descarga clásica.
 - **Seguridad:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, navegación limitada al origen local, ventanas externas solo `https://` en el navegador del sistema, sin webviews.
+- **Actualización automática:** el preload expone `installUpdate`, `onUpdateProgress` y `offUpdateProgress`. El proceso principal descarga el instalador HTTPS del feed firmado, muestra progreso, comprueba tamaño y SHA-256 (si no coincide borra el archivo y cancela) y lanza el instalador NSIS con `/S --updated --force-run`; GDO PDF se cierra y el instalador lo vuelve a abrir. En macOS/Linux el botón queda como descarga manual.
 - **Instancia única** y menú de aplicación oculto en Windows/Linux.
 - **Recursos empaquetados:** `resources/web` (web compilada), `resources/updates/feed.json` y `manifest.json`. La clave privada de firma nunca se incluye.
 - **CI:** `.github/workflows/desktop.yml` compila el instalador NSIS en Windows al lanzar el workflow o al empujar un tag `v*` y lo sube como artefacto.
@@ -53,10 +54,10 @@ npm run desktop:dist     # compila y genera el instalador NSIS en apps/desktop/r
 
 ## Lo que falta para escritorio
 
-1. Firma de código (Authenticode en Windows; Developer ID + notarización en macOS).
-2. Actualizador automático: hoy «Descargar actualización» abre el enlace HTTPS del activo en el navegador del sistema. El siguiente paso es descargar el instalador por IPC, verificar SHA-256/tamaño del activo firmado y lanzarlo (o integrar `electron-updater`).
-3. Asociación de archivos `.pdf` («Abrir con…») y menú nativo completo.
-4. Probar y firmar los paquetes de macOS y Linux (configuración base ya incluida en `electron-builder.yml`).
+1. Firma de código (Authenticode en Windows; Developer ID + notarización en macOS) para evitar avisos de SmartScreen.
+2. Asociación de archivos `.pdf` («Abrir con…») y menú nativo completo.
+3. Probar y firmar los paquetes de macOS y Linux (configuración base ya incluida en `electron-builder.yml`); en esas plataformas la actualización automática aún no está implementada y el botón descarga el instalador.
+4. Sustituir la clave pública demo del servidor web local por la de producción en despliegues nuevos (en este PC ya está en `.env`; el feed de producción es `https://akerzii.github.io/gdo-pdf/feed.json`, clave `gdo-release-2026`).
 
 ## Opción A (recomendada): Electron reutilizando el backend
 

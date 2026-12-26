@@ -74,6 +74,12 @@ export interface HealthResponse {
 }
 
 declare global {
+  interface DesktopUpdateProgress {
+    phase: 'downloading' | 'verifying' | 'installing';
+    received?: number;
+    total?: number;
+  }
+
   interface Window {
     /** La futura app de escritorio podrá inyectar aquí su runtime y versión. */
     gdoDesktop?: {
@@ -82,6 +88,10 @@ declare global {
       version?: string;
       /** Diálogo nativo «Guardar como» en la app de escritorio. */
       saveFile?: (suggestedName: string, bytes: Uint8Array) => Promise<{ saved: boolean; path?: string }>;
+      /** Descarga, verifica e instala una actualización en la app de escritorio. */
+      installUpdate?: (asset: { url: string; sha256: string; size: number }) => Promise<{ started: boolean; path?: string; dryRun?: boolean }>;
+      onUpdateProgress?: (callback: (progress: DesktopUpdateProgress) => void) => number;
+      offUpdateProgress?: (id: number) => void;
     };
   }
 }

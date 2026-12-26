@@ -18,7 +18,8 @@ La identidad visual parte del logotipo real de GDO (las letras G y D en azul y e
 - ✅ **Actualizaciones remotas** con manifiesto firmado Ed25519, verificación de firma, comparación semver y activos por plataforma.
 - ✅ **Preparado para escritorio**: runtime detectable (`window.gdoDesktop`), API de actualizaciones por plataforma y guía de empaquetado.
 - ✅ **App de escritorio (Electron)** en `apps/desktop`: ventana nativa, backend local en `127.0.0.1`, diálogo nativo «Guardar como», instancia única e instalador NSIS para Windows (`npm run desktop:dist`).
-- ⏳ **Firma de código y actualizador automático**: pendientes (ver [`docs/escritorio.md`](docs/escritorio.md)).
+- ✅ **Actualización automática** en escritorio: «Actualizar ahora» descarga el instalador desde GitHub Releases, verifica SHA-256 y tamaño, lo instala en silencio y reabre GDO PDF.
+- ⏳ **Firma de código**: pendiente (el instalador aún no lleva Authenticode; ver [`docs/escritorio.md`](docs/escritorio.md)).
 
 | Inicio | Editor de páginas |
 | --- | --- |
@@ -255,7 +256,7 @@ npm run desktop:dist   # genera apps/desktop/release/GDO-PDF-Setup-1.0.0.exe
 - Inyecta `window.gdoDesktop = { runtime: 'desktop', platform, version }`, por lo que Actualizaciones muestra «Escritorio · Windows».
 - Los botones de descarga usan el diálogo nativo **Guardar como** (`dialog.showSaveDialog`); en web se mantiene la descarga del navegador.
 - Seguridad: `contextIsolation`, `sandbox`, sin `nodeIntegration`, navegación restringida al origen local y enlaces externos abiertos fuera de la app.
-- El empaquetado NSIS está probado en Windows x64. Las actualizaciones se alojan gratis en GitHub: instalador en **GitHub Releases** y feed firmado en **GitHub Pages** (`https://akerzii.github.io/gdo-pdf/feed.json`); el workflow `.github/workflows/release.yml` publica ambos al empujar un tag `v*`. La firma de código y la instalación automática quedan pendientes. Detalles y roadmap en [`docs/escritorio.md`](docs/escritorio.md).
+- La pantalla **Actualizaciones** ya descarga, verifica el SHA-256 y ejecuta el instalador silenciosamente (`/S --updated --force-run`), cerrando y reabriendo la app. El empaquetado NSIS está probado en Windows x64; las actualizaciones se alojan gratis en GitHub: instalador en **GitHub Releases** y feed firmado en **GitHub Pages** (`https://akerzii.github.io/gdo-pdf/feed.json`); el workflow `.github/workflows/release.yml` publica ambos al empujar un tag `v*`. La firma de código queda pendiente. Detalles y roadmap en [`docs/escritorio.md`](docs/escritorio.md).
 
 ## Créditos
 

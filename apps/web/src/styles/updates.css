@@ -523,3 +523,83 @@
     width: 100%;
   }
 }
+
+.update-install-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.update-manual-link {
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.update-manual-link:hover {
+  color: var(--blue);
+}
+
+.update-install-feedback {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px 16px;
+  border: 1px solid var(--blue-border);
+  border-radius: 14px;
+  background: var(--blue-softer);
+}
+
+.update-install-feedback.is-error {
+  border-color: var(--red-border);
+  background: var(--red-softer);
+}
+
+.update-install-feedback strong {
+  color: var(--ink-900);
+  font-size: 13px;
+}
+
+.update-install-feedback p {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.update-install-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--ink-900);
+  font-size: 13px;
+}
+
+.update-install-head strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.update-install-bar {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-3);
+}
+
+.update-install-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--blue), var(--red));
+  transition: width 0.2s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update-install-bar span {
+    transition: none;
+  }
+}

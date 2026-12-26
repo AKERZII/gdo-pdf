@@ -192,6 +192,8 @@ Pasos para publicar una versión (ejemplo 1.1.0):
 
 > La clave privada de producción **no** está en el repositorio: vive en el gestor de secretos del equipo y en el secreto `GDO_UPDATE_PRIVATE_KEY` de GitHub Actions. Si se pierde, hay que rotar el par y publicar una versión nueva con la clave pública nueva.
 
+En la app de escritorio (Windows), el botón **Actualizar ahora** descarga el instalador HTTPS, muestra el progreso, comprueba tamaño y SHA-256 contra el activo firmado (si falla, borra el archivo y no instala nada) y lo ejecuta en modo silencioso con `/S --updated --force-run`; GDO PDF se cierra y el instalador lo vuelve a abrir. Las versiones anteriores a la 1.1.0 no incluían este actualizador: hay que instalar 1.1.0 una vez manualmente y, a partir de ahí, las siguientes se instalan solas.
+
 El resto de esta sección describe el flujo manual alternativo (válido para cualquier CDN HTTPS).
 
 ### 1. Generar claves (solo la primera vez)
