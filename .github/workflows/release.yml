@@ -1,0 +1,89 @@
+name: Release (GitHub Releases + Pages feed)
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web, server and desktop
+        run: npm run build
+
+      - name: Package Windows installer (NSIS)
+        run: npm --workspace @gdo-pdf/desktop run dist
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Build update manifest
+        shell: pwsh
+        run: |
+          $version = (Get-Content apps/desktop/package.json -Raw | ConvertFrom-Json).version
+          $tag = "${{ github.ref_name }}"
+          if ($tag -ne "v$version") {
+            throw "El tag $tag no coincide con la versión v$version de apps/desktop/package.json"
+          }
+          $exe = "apps/desktop/release/GDO-PDF-Setup-$version.exe"
+          if (-not (Test-Path $exe)) { throw "No se encontró $exe" }
+          node scripts/build-release-manifest.mjs $exe --version $version --tag $tag --repo "${{ github.repository }}" --out release-feed/manifest.json
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Sign update feed
+        shell: pwsh
+        env:
+          GDO_UPDATE_PRIVATE_KEY: ${{ secrets.GDO_UPDATE_PRIVATE_KEY }}
+          GDO_UPDATE_KEY_ID: gdo-release-2026
+        run: |
+          if (-not $env:GDO_UPDATE_PRIVATE_KEY) { throw 'Falta el secreto GDO_UPDATE_PRIVATE_KEY en el repositorio.' }
+          node scripts/sign-update.mjs sign release-feed/manifest.json --out release-feed/feed.json
+          Remove-Item release-feed/manifest.json
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $exe = "apps/desktop/release/GDO-PDF-Setup-$env:APP_VERSION.exe"
+          $notes = "Instalador de GDO PDF $env:APP_VERSION para Windows x64.`n`nFeed firmado de actualizaciones: https://akerzii.github.io/gdo-pdf/feed.json"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $exe --clobber
+          } else {
+            gh release create $tag $exe --title "GDO PDF $env:APP_VERSION" --notes $notes
+          }
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: release-feed
+
+      - name: Deploy feed to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

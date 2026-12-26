@@ -166,6 +166,34 @@ Formato: `{ "ok": false, "code": "...", "error": "mensaje en español" }`.
 
 Requisitos: Node 22+, acceso al repositorio y un CDN o servidor HTTPS para el feed y los binarios.
 
+### Camino recomendado: GitHub Releases + GitHub Pages (gratis)
+
+Con el repositorio público, GitHub aloja el instalador y el feed sin coste:
+
+- **Instalador:** GitHub Releases (hasta 2 GB por archivo), p. ej. `https://github.com/AKERZII/gdo-pdf/releases/download/v1.1.0/GDO-PDF-Setup-1.1.0.exe`.
+- **Feed firmado:** GitHub Pages, `https://akerzii.github.io/gdo-pdf/feed.json` (el workflow lo genera y lo publica).
+- **Automatización:** `.github/workflows/release.yml` se dispara al empujar un tag `v*`. Compila web + servidor + escritorio, empaqueta el instalador NSIS, calcula SHA-256 y tamaño con `scripts/build-release-manifest.mjs`, firma el manifiesto con el secreto `GDO_UPDATE_PRIVATE_KEY` (clave de producción `gdo-release-2026`) y crea la release con el instalador.
+
+Pasos para publicar una versión (ejemplo 1.1.0):
+
+1. Sube la versión en `package.json` raíz, `apps/server/package.json` y `apps/desktop/package.json` (el tag debe coincidir con la versión de `apps/desktop/package.json`).
+2. Haz commit y push a `main`.
+3. Crea y empuja el tag:
+   ```powershell
+   git tag v1.1.0
+   git push origin v1.1.0
+   ```
+4. El workflow **Release (GitHub Releases + Pages feed)** publica el instalador y actualiza `https://akerzii.github.io/gdo-pdf/feed.json`.
+5. Comprueba el feed:
+   ```powershell
+   curl "http://localhost:8787/api/updates/check?runtime=desktop&platform=windows&current=1.0.0"
+   ```
+   La app de escritorio ya lleva por defecto el feed de Pages y la clave pública de producción, así que los clientes no necesitan configurar nada.
+
+> La clave privada de producción **no** está en el repositorio: vive en el gestor de secretos del equipo y en el secreto `GDO_UPDATE_PRIVATE_KEY` de GitHub Actions. Si se pierde, hay que rotar el par y publicar una versión nueva con la clave pública nueva.
+
+El resto de esta sección describe el flujo manual alternativo (válido para cualquier CDN HTTPS).
+
 ### 1. Generar claves (solo la primera vez)
 
 ```bash

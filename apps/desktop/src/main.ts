@@ -4,13 +4,16 @@ import { writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp, createDefaultUpdateService } from '../../server/src/app.ts';
-import { DEMO_KEY_ID, DEMO_PUBLIC_KEY } from '../../server/src/config.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLATFORM: 'windows' | 'macos' | 'linux' =
   process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux';
 const APP_NAME = 'GDO PDF';
 const APP_ID = 'com.galvanizadoradeoccidente.gdopdf';
+/** Feed firmado publicado gratis en GitHub Pages y clave pública Ed25519 de producción. */
+const DEFAULT_UPDATE_FEED_URL = 'https://akerzii.github.io/gdo-pdf/feed.json';
+const DEFAULT_UPDATE_PUBLIC_KEY = 'MCowBQYDK2VwAyEAH69vPFeGqOrw9wkcezubyTVTvSM21MtIWYJwwZbb1e4=';
+const DEFAULT_UPDATE_KEY_ID = 'gdo-release-2026';
 
 let mainWindow: BrowserWindow | null = null;
 let localServer: Server | null = null;
@@ -36,10 +39,10 @@ async function startLocalServer(): Promise<number> {
   const updateService = createDefaultUpdateService({
     version,
     updateChannel: process.env.GDO_UPDATE_CHANNEL ?? 'stable',
-    updateFeedUrl: process.env.GDO_UPDATE_FEED_URL || undefined,
+    updateFeedUrl: process.env.GDO_UPDATE_FEED_URL || DEFAULT_UPDATE_FEED_URL,
     updateLocalFeed: process.env.GDO_UPDATE_LOCAL_FEED || updateLocalFeed,
-    updatePublicKey: process.env.GDO_UPDATE_PUBLIC_KEY || DEMO_PUBLIC_KEY,
-    updateKeyId: process.env.GDO_UPDATE_KEY_ID || DEMO_KEY_ID,
+    updatePublicKey: process.env.GDO_UPDATE_PUBLIC_KEY || DEFAULT_UPDATE_PUBLIC_KEY,
+    updateKeyId: process.env.GDO_UPDATE_KEY_ID || DEFAULT_UPDATE_KEY_ID,
     updateCacheTtlMs: 5 * 60 * 1000,
   });
   const expressApp = createApp({ version, updateService, webDist });

@@ -189,7 +189,7 @@ Prueba rápida del estado actual:
 curl http://localhost:8787/api/updates/check?runtime=web&platform=web
 ```
 
-El proyecto incluye un **feed de demostración** (`updates/feed.json`, versión 1.0.0) firmado con una clave de desarrollo cuya pública está en `apps/server/src/config.ts`. **Para producción hay que generar claves propias, definir `GDO_UPDATE_FEED_URL` y `GDO_UPDATE_PUBLIC_KEY`, y no reutilizar la clave demo.** El procedimiento completo, el contrato del manifiesto y los códigos de error están en [`docs/actualizaciones.md`](docs/actualizaciones.md).
+El proyecto incluye un **feed de demostración** (`updates/feed.json`, versión 1.0.0) firmado con una clave de desarrollo cuya pública está en `apps/server/src/config.ts`. Las releases de producción se publican gratis con **GitHub Releases + GitHub Pages**: el workflow `.github/workflows/release.yml` se dispara con un tag `v*` y deja el feed firmado en `https://akerzii.github.io/gdo-pdf/feed.json` y el instalador en la release de GitHub. La configuración local de este PC (`.env`, ignorado por git) apunta a ese feed con la clave pública de producción (`gdo-release-2026`). El procedimiento completo, el contrato del manifiesto y los códigos de error están en [`docs/actualizaciones.md`](docs/actualizaciones.md).
 
 ## Variables de entorno
 
@@ -255,7 +255,7 @@ npm run desktop:dist   # genera apps/desktop/release/GDO-PDF-Setup-1.0.0.exe
 - Inyecta `window.gdoDesktop = { runtime: 'desktop', platform, version }`, por lo que Actualizaciones muestra «Escritorio · Windows».
 - Los botones de descarga usan el diálogo nativo **Guardar como** (`dialog.showSaveDialog`); en web se mantiene la descarga del navegador.
 - Seguridad: `contextIsolation`, `sandbox`, sin `nodeIntegration`, navegación restringida al origen local y enlaces externos abiertos fuera de la app.
-- El empaquetado NSIS está probado en Windows x64; la firma de código y el actualizador automático quedan pendientes. Detalles y roadmap en [`docs/escritorio.md`](docs/escritorio.md).
+- El empaquetado NSIS está probado en Windows x64. Las actualizaciones se alojan gratis en GitHub: instalador en **GitHub Releases** y feed firmado en **GitHub Pages** (`https://akerzii.github.io/gdo-pdf/feed.json`); el workflow `.github/workflows/release.yml` publica ambos al empujar un tag `v*`. La firma de código y la instalación automática quedan pendientes. Detalles y roadmap en [`docs/escritorio.md`](docs/escritorio.md).
 
 ## Créditos
 
