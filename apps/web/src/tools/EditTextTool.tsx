@@ -485,6 +485,28 @@ function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, o
         onTextChange(block.id, event.currentTarget.value);
         resize();
       }}
+      onClick={(event) => {
+        const element = event.currentTarget;
+        // En regiones unificadas los párrafos se separan con líneas en blanco para
+        // reproducir el espaciado original. Si se pulsa en ese hueco (que parece
+        // vacío), el cursor se lleva al final del párrafo anterior o al inicio del
+        // siguiente según la mitad pulsada, en vez de dejar escribir caracteres
+        // sueltos en una línea en blanco intermedia.
+        window.setTimeout(() => {
+          const value = element.value;
+          const start = element.selectionStart;
+          if (start !== element.selectionEnd) return;
+          if (start <= 0 || start >= value.length) return;
+          if (value[start - 1] !== '\n' || value[start] !== '\n') return;
+          let runStart = start - 1;
+          while (runStart > 0 && value[runStart - 1] === '\n') runStart -= 1;
+          let runEnd = start;
+          while (runEnd + 1 < value.length && value[runEnd + 1] === '\n') runEnd += 1;
+          const advances = runEnd - runStart;
+          const target = start - runStart <= advances / 2 ? runStart : runEnd + 1;
+          element.setSelectionRange(target, target);
+        }, 0);
+      }}
       onFocus={onFocus}
       onBlur={onBlur}
       onKeyDown={(event) => {
@@ -555,6 +577,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   const op = useOperation();
   const pdfState = usePdfJs(file.bytes, file.id);
   const stageRef = useRef<HTMLDivElement>(null);
+  const stageScrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingCaretRef = useRef<{ start: number; end: number } | null>(null);
   const attemptedPages = useRef<Set<number>>(new Set());
@@ -574,6 +597,8 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   const [draggingImageId, setDraggingImageId] = useState<string | null>(null);
   const [resetToken, setResetToken] = useState(0);
   const [stageWidth, setStageWidth] = useState(0);
+  // Espacio útil (sin relleno) del marco con scroll para ajustar la página completa.
+  const [stageViewport, setStageViewport] = useState({ width: 0, height: 0 });
   const [pageSize, setPageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const [zoom, setZoom] = useState(1);
   const [refreshNonce, setRefreshNonce] = useState(0);
@@ -741,6 +766,37 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     observer.observe(node);
     return () => observer.disconnect();
   }, [pageIndex, zoom]);
+
+  // Medir el marco de la página (ancho útil y alto máximo visible, el mismo
+  // min(72vh, 920px) de `.text-stage-scroll`) para mostrar la hoja completa sin
+  // necesidad de hacer scroll cuando el zoom está en «Ajuste».
+  useEffect(() => {
+    const node = stageScrollRef.current;
+    if (!node) return;
+    const update = () => {
+      const style = window.getComputedStyle(node);
+      const padX = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+      const padY = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+      // Además del alto máximo del marco (min(72vh, 920px) en CSS), se descuenta
+      // lo que ocupa la cabecera para que la hoja entera quepa en la ventana sin
+      // tener que hacer scroll ni dentro del marco ni en la página.
+      const topInDocument = node.getBoundingClientRect().top + window.scrollY;
+      const visibleHeight = window.innerHeight - topInDocument - 12;
+      const maxHeight = Math.max(260, Math.min(window.innerHeight * 0.72, 920, visibleHeight));
+      setStageViewport({
+        width: Math.max(0, node.clientWidth - padX),
+        height: Math.max(0, maxHeight - padY),
+      });
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    window.addEventListener('resize', update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, [pageIndex, pdfState.doc]);
 
   const currentBlocks = blocksByPage[pageIndex] ?? [];
 
@@ -1943,8 +1999,16 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     );
   }
 
-  const stageMaxWidth = Math.round(640 * zoom);
-  const zoomStep = (delta: number) => setZoom((current) => Math.max(1, Math.min(2, Math.round((current + delta) * 100) / 100)));
+  // Zoom 1 = «Ajuste»: la página entera cabe en el marco sin scroll. Los botones
+  // −/+ amplían o reducen respecto a ese ajuste (0,75×–2,5×).
+  const pageAspect = pageHeightPt > 0 ? pageWidthPt / pageHeightPt : 612 / 792;
+  const fitStageWidth =
+    stageViewport.width > 0 && stageViewport.height > 0
+      ? Math.max(180, Math.floor(Math.min(stageViewport.width, stageViewport.height * pageAspect) - 2))
+      : 640;
+  const stageMaxWidth = Math.round(fitStageWidth * zoom);
+  const zoomStep = (delta: number) =>
+    setZoom((current) => Math.max(0.75, Math.min(2.5, Math.round((current + delta) * 100) / 100)));
   const pageLabel = `${pageIndex + 1} / ${file.pageCount}`;
 
   const hasSelection = Boolean(selectedBlock && selectedEdit);
@@ -2327,11 +2391,13 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                 <Redo2 size={16} />
               </button>
               <span className="toolbar-divider" aria-hidden="true" />
-              <button type="button" className="icon-btn icon-btn-sm" onClick={() => zoomStep(-0.25)} disabled={zoom <= 1} aria-label="Reducir zoom" title="Reducir zoom">
+              <button type="button" className="icon-btn icon-btn-sm" onClick={() => zoomStep(-0.25)} disabled={zoom <= 0.75} aria-label="Reducir zoom" title="Reducir zoom">
                 <Minus size={15} />
               </button>
-              <span className="zoom-value" aria-live="polite">{Math.round(zoom * 100)} %</span>
-              <button type="button" className="icon-btn icon-btn-sm" onClick={() => zoomStep(0.25)} disabled={zoom >= 2} aria-label="Ampliar zoom" title="Ampliar zoom">
+              <span className="zoom-value" aria-live="polite" title="Ajuste = página completa visible sin scroll">
+                {zoom === 1 ? 'Ajuste' : `${Math.round(zoom * 100)} %`}
+              </span>
+              <button type="button" className="icon-btn icon-btn-sm" onClick={() => zoomStep(0.25)} disabled={zoom >= 2.5} aria-label="Ampliar zoom" title="Ampliar zoom">
                 <Plus size={15} />
               </button>
             </div>
@@ -2351,7 +2417,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
             }}
           />
 
-          <div className="text-stage-scroll">
+          <div className="text-stage-scroll" ref={stageScrollRef}>
             <div
               ref={stageRef}
               className="overlay-stage text-edit-stage"
@@ -2359,7 +2425,16 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
               onClick={(event) => {
                 const target = event.target as HTMLElement | null;
                 if (target?.closest('.text-block-editor, .text-block-preview, .text-hit, .text-block-deleted, .image-object, .new-text-frame, .text-block-new-empty')) return;
-                clearSelection();
+                if (op.busy || loadingPage) return;
+                // Como en una hoja en blanco: hacer clic en una zona vacía de la
+                // página coloca el cursor ahí para escribir directamente.
+                const stage = stageRef.current;
+                if (!stage) return;
+                const rect = stage.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) return;
+                const vx = ((event.clientX - rect.left) / rect.width) * pageWidthPt;
+                const vy = ((event.clientY - rect.top) / rect.height) * pageHeightPt;
+                addNewTextBlockAt(vx, vy);
               }}
               onDoubleClick={(event) => {
                 const target = event.target as HTMLElement | null;
@@ -2604,7 +2679,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
             </p>
           ) : (
             <p className="stage-empty-hint">
-              <strong>Haz clic sobre cualquier texto</strong> para escribir directamente donde pulsas: si el párrafo crece o se acorta, los párrafos siguientes de su columna se desplazan solos y los títulos, pies e imágenes se quedan en su sitio. También puedes <strong>hacer doble clic en una zona vacía</strong> para escribir ahí mismo, usar <strong>Añadir texto</strong> o <strong>Insertar imagen</strong>. Pulsa <kbd>Esc</kbd> o fuera del texto para terminar.
+              <strong>Haz clic sobre cualquier texto</strong> para escribir directamente donde pulsas: si el párrafo crece o se acorta, los párrafos siguientes de su columna se desplazan solos y los títulos, pies e imágenes se quedan en su sitio. También puedes <strong>hacer clic en una zona vacía</strong> para escribir ahí mismo, usar <strong>Añadir texto</strong> o <strong>Insertar imagen</strong>. Pulsa <kbd>Esc</kbd> o fuera del texto para terminar.
             </p>
           )}
 

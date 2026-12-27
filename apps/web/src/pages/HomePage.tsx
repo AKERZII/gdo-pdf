@@ -6,11 +6,13 @@ import {
   Check,
   CheckCircle2,
   Database,
+  FilePenLine,
   FileText,
   LockKeyhole,
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -97,8 +99,8 @@ function HeroVisual({ file }: { file: CurrentFile | null }) {
           </span>
         </span>
         <span className="hero-visual-tools" aria-hidden="true">
+          <span>Editar texto</span>
           <span>Reordenar</span>
-          <span>Rotar</span>
           <span>Firmar</span>
         </span>
       </div>
@@ -107,16 +109,32 @@ function HeroVisual({ file }: { file: CurrentFile | null }) {
 }
 
 function ToolCard({ tool, onOpen }: { tool: ToolDefinition; onOpen: (route: string) => void }) {
+  // El editor de texto es el atractivo principal: su tarjeta ocupa toda la fila
+  // y destaca sobre el resto de herramientas.
+  const featured = tool.id === 'edit-text';
   return (
-    <button type="button" className="tool-card" onClick={() => onOpen(tool.route)}>
+    <button type="button" className={`tool-card ${featured ? 'is-featured' : ''}`} onClick={() => onOpen(tool.route)}>
+      {featured ? (
+        <span className="tool-card-badge">
+          <Sparkles size={12} aria-hidden="true" />
+          El más destacado
+        </span>
+      ) : null}
       <span className={`tool-icon tint-${tool.tint}`}>
-        <ToolIcon name={tool.icon} size={23} />
+        <ToolIcon name={tool.icon} size={featured ? 28 : 23} />
       </span>
-      <span className="tool-card-cat">{CATEGORY_LABELS[tool.category]}</span>
-      <span className="tool-card-name">{tool.name}</span>
+      <span className="tool-card-cat">{featured ? 'Editor principal' : CATEGORY_LABELS[tool.category]}</span>
+      <span className="tool-card-name">{featured ? 'Editar texto, como en Word' : tool.name}</span>
       <span className="tool-card-desc">{tool.description}</span>
+      {featured ? (
+        <span className="tool-card-points" aria-hidden="true">
+          <span>Escribe donde pulsas</span>
+          <span>Párrafos que fluyen solos</span>
+          <span>Conserva la tipografía original</span>
+        </span>
+      ) : null}
       <span className="tool-card-go">
-        Abrir herramienta
+        {featured ? 'Abrir editor de texto' : 'Abrir herramienta'}
         <ArrowUpRight size={17} aria-hidden="true" />
       </span>
     </button>
@@ -146,10 +164,6 @@ export function HomePage() {
   const [category, setCategory] = useState<ToolCategory | 'todas'>('todas');
   const [query, setQuery] = useState('');
 
-  const scrollToCatalog = () => {
-    catalogRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-
   useEffect(() => {
     const wantsCatalog = location.hash === '#herramientas' || location.search.includes('seccion=herramientas');
     if (wantsCatalog) {
@@ -162,7 +176,7 @@ export function HomePage() {
     const ok = await flushIfDirty();
     if (!ok) return;
     const opened = await openFirstPdf(files);
-    if (opened) navigate('/editor');
+    if (opened) navigate('/herramientas/edit-text');
   };
 
   const openTool = async (route: string) => {
@@ -177,7 +191,7 @@ export function HomePage() {
     const ok = await flushIfDirty();
     if (!ok) return;
     const opened = await openFile(candidate, { silent: true });
-    if (opened) navigate('/editor');
+    if (opened) navigate('/herramientas/edit-text');
   };
 
   const filteredTools = useMemo(() => {
@@ -186,7 +200,7 @@ export function HomePage() {
       const matchesCategory = category === 'todas' || tool.category === category;
       const haystack = normalize(`${tool.name} ${tool.description} ${CATEGORY_LABELS[tool.category]}`);
       return matchesCategory && (!q || haystack.includes(q));
-    });
+    }).sort((a, b) => Number(b.id === 'edit-text') - Number(a.id === 'edit-text'));
   }, [category, query]);
 
   const updateLabel =
@@ -202,12 +216,12 @@ export function HomePage() {
             <i aria-hidden="true" /> GDO PDF · Galvanizadora De Occidente
           </span>
           <h1>
-            Papeles en orden,
+            Edita tu PDF
             <br />
-            <em>sin salir de tu equipo.</em>
+            <em>como en Word.</em>
           </h1>
           <p className="hero-lead">
-            Organiza, edita, firma y convierte PDF directamente en el navegador. Sin cuentas, sin subidas y sin base de datos: tus documentos se quedan donde deben.
+            Escribe y corrige el texto directamente sobre la página, con párrafos que fluyen solos. Además organiza, firma y convierte tus documentos sin salir de tu equipo: sin cuentas, sin subidas y sin base de datos.
           </p>
 
           {file ? (
@@ -223,12 +237,13 @@ export function HomePage() {
                 </span>
               </div>
               <div className="continue-actions">
-                <button type="button" className="btn btn-primary btn-md" onClick={() => void openTool('/editor')}>
-                  Abrir editor
+                <button type="button" className="btn btn-primary btn-md" onClick={() => void openTool('/herramientas/edit-text')}>
+                  <FilePenLine size={16} aria-hidden="true" />
+                  Editar texto
                   <ArrowRight size={17} aria-hidden="true" />
                 </button>
-                <button type="button" className="btn btn-ghost btn-md" onClick={scrollToCatalog}>
-                  Ver herramientas
+                <button type="button" className="btn btn-ghost btn-md" onClick={() => void openTool('/editor')}>
+                  Organizar páginas
                 </button>
               </div>
               <div className="continue-secondary">
@@ -284,7 +299,7 @@ export function HomePage() {
           <div className="section-head-copy">
             <span className="eyebrow">Catálogo</span>
             <h2 id="catalog-title">Todo lo que necesita tu PDF.</h2>
-            <p>Elige una herramienta, suelta tu documento y descarga el resultado. Sin registro y sin esperas.</p>
+            <p>El <strong>editor de texto</strong> es el protagonista: escribe donde quieras, como en Word. Debajo tienes el resto de herramientas para tu PDF, sin registro y sin esperas.</p>
           </div>
           <div className="catalog-controls">
             <label className="search-box">
@@ -364,7 +379,7 @@ export function HomePage() {
             Arrastra el archivo o elige una herramienta primero. El documento se lee en la memoria del navegador y nunca se sube a un servidor.
           </Step>
           <Step number="02" title="Haz los cambios">
-            Reordena páginas, estampa una marca de agua, coloca tu firma o convierte a imágenes. Verás el resultado antes de descargar y podrás deshacer en el editor.
+            Edita el texto como en Word: escribe donde pulses y los párrafos se acomodan solos. También puedes reordenar páginas, estampar una marca de agua, colocar tu firma o convertir a imágenes. Verás el resultado antes de descargar y podrás deshacer en el editor.
           </Step>
           <Step number="03" title="Descarga y sigue">
             El archivo final se genera en tu equipo. Si quieres encadenar otra herramienta, el resultado se queda cargado como documento activo.

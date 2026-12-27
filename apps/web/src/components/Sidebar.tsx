@@ -1,5 +1,5 @@
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Home, LayoutGrid, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { FilePenLine, Home, LayoutGrid, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { Brand } from './Brand';
 import { ToolIcon } from './ToolIcon';
 import { CATEGORY_LABELS, TOOLS } from '../tools/registry';
@@ -69,6 +69,23 @@ export function Sidebar({ open, onClose }: SidebarProps) {
               <Home size={18} aria-hidden="true" />
               <span>Inicio</span>
             </button>
+            {/* El editor de texto es el atractivo principal de la aplicación. */}
+            <button
+              type="button"
+              className={`side-link side-link-featured ${location.pathname === '/herramientas/edit-text' ? 'is-active' : ''}`}
+              onClick={() => go('/herramientas/edit-text')}
+              aria-current={location.pathname === '/herramientas/edit-text' ? 'page' : undefined}
+              title="Edita el texto de tu PDF como en Word: el atractivo principal de GDO PDF"
+            >
+              <span className="side-link-icon">
+                <FilePenLine size={17} aria-hidden="true" />
+              </span>
+              <span className="side-link-copy">
+                <span>Editor de texto</span>
+                <small>Escribe como en Word</small>
+              </span>
+              <span className="side-tag side-tag-featured">Principal</span>
+            </button>
             <button
               type="button"
               className={`side-link ${location.pathname === '/editor' ? 'is-active' : ''}`}
@@ -86,7 +103,7 @@ export function Sidebar({ open, onClose }: SidebarProps) {
             {CATEGORY_ORDER.map((category) => (
               <div key={category} className="side-group">
                 <span className="side-group-title">{CATEGORY_LABELS[category]}</span>
-                {TOOLS.filter((tool) => tool.category === category && tool.id !== 'editor').map((tool) => {
+                {TOOLS.filter((tool) => tool.category === category && tool.id !== 'editor' && tool.id !== 'edit-text').map((tool) => {
                   const active = location.pathname === tool.route;
                   return (
                     <button
