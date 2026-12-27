@@ -820,6 +820,10 @@ export interface TextEditPayload {
   inserted?: boolean;
   /** Si es true, no se pinta rectángulo de fondo detrás del texto. */
   transparentBackground?: boolean;
+  /** Región original donde estaba el texto (para quitarlo aunque el bloque se haya desplazado). */
+  stripRegion?: { x: number; y: number; width: number; height: number };
+  /** Párrafo sin editar que solo se redibuja desplazado por el flujo de los párrafos anteriores. */
+  followOnly?: boolean;
   /** Si es true se intenta conservar la fuente original del PDF (incrustada o equivalente). */
   keepOriginalFont?: boolean;
   /** Fuente elegida de Word/Windows (p. ej. "Arial", "Georgia"); null si se usa la original o una estándar. */
@@ -870,12 +874,16 @@ function stripOriginalTextFromPage(
   if (!combined) return null;
 
   const padding = 2.5;
-  const regions = edits.map((edit) => ({
-    x0: edit.x - padding,
-    x1: edit.x + edit.width + padding,
-    y0: geometry.rawHeight - (edit.y + edit.height) - padding,
-    y1: geometry.rawHeight - edit.y + padding,
-  }));
+  const regions = edits.map((edit) => {
+    // Los párrafos que el flujo ha desplazado se quitan de su posición original.
+    const region = edit.stripRegion ?? edit;
+    return {
+      x0: region.x - padding,
+      x1: region.x + region.width + padding,
+      y0: geometry.rawHeight - (region.y + region.height) - padding,
+      y1: geometry.rawHeight - region.y + padding,
+    };
+  });
 
   const filtered = removeTextInRegions(combined, regions);
   if (!filtered || filtered.removed === 0) return null;
@@ -1044,9 +1052,12 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
     editsByPage.set(edit.pageIndex, list);
   }
   const regionUsageByEdit = new Map<TextEditPayload, RegionFontUsage | undefined>();
+  // Páginas en las que sí se pudo quitar el texto original del content stream.
+  const strippedPages = new Set<number>();
   for (const [pageIndex, pageEdits] of editsByPage) {
     const page = pages[pageIndex];
     const usage = page ? stripOriginalTextFromPage(doc, page, pageEdits) : null;
+    if (usage) strippedPages.add(pageIndex);
     pageEdits.forEach((edit, index) => regionUsageByEdit.set(edit, usage?.[index]));
   }
 
@@ -1093,7 +1104,12 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
     }
 
     const fontsOnPage: Map<string, PageFontInfo> = pageFontMaps[pageIndex] ?? new Map();
-    const resource = dominantFontResource(regionUsageByEdit.get(edit)) ?? edit.sourceFontResource ?? null;
+    const usageResource = dominantFontResource(regionUsageByEdit.get(edit));
+    // En párrafos solo desplazados por el flujo, su región puede solaparse con la
+    // de otro bloque: se prioriza la fuente detectada para ese bloque.
+    const resource = edit.followOnly
+      ? (edit.sourceFontResource ?? usageResource ?? null)
+      : (usageResource ?? edit.sourceFontResource ?? null);
     let sourceInfo = resource ? (fontsOnPage.get(resource) ?? null) : null;
     if (!sourceInfo) {
       for (const info of fontsOnPage.values()) {
@@ -1172,6 +1188,11 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
   };
 
   for (const edit of edits) {
+    if (edit.followOnly && !strippedPages.has(edit.pageIndex)) {
+      // Si no se pudo quitar el texto original (página girada, texto en XObject…),
+      // se deja el párrafo en su sitio en vez de duplicarlo más abajo.
+      continue;
+    }
     const page = pages[edit.pageIndex];
     if (!page) continue;
     const geometry = visualGeometry(page);

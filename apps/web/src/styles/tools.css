@@ -660,6 +660,13 @@
   pointer-events: auto;
 }
 
+/* Máscara del texto original de un párrafo que se ha desplazado por el flujo. */
+.text-blocks-layer > .text-flow-mask {
+  position: absolute;
+  border-radius: 2px;
+  pointer-events: none;
+}
+
 .text-hit {
   position: absolute;
   display: block;
@@ -703,6 +710,13 @@
 .text-block-editor::selection {
   background: rgba(0, 99, 179, 0.24);
   color: inherit;
+}
+
+/* Los textos originales se editan en su sitio sin marco de bloque, como en Word;
+   los cuadros nuevos sí muestran un contorno para poder colocarlos. */
+.text-block-editor.is-inline-text {
+  box-shadow: none;
+  border-radius: 0;
 }
 
 .text-block-preview {

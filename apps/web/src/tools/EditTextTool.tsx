@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
@@ -60,6 +61,7 @@ import {
 import { listWordFonts, type WordFontFamily } from '../lib/pdf/systemFonts';
 import { FontPicker } from './FontPicker';
 import { ImageInspectorCard } from './ImageInspectorCard';
+import { caretIndexFromPoint, computeFlowShifts } from './textFlow';
 import {
   IMAGE_ACCEPT,
   clamp,
@@ -445,7 +447,7 @@ function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, o
         assignRef(element);
       }}
       id={`text-edit-${block.id}`}
-      className="text-block-editor"
+      className={`text-block-editor ${block.isNew ? 'is-new-text' : 'is-inline-text'}`}
       style={style}
       defaultValue={edit.text}
       wrap="soft"
@@ -529,10 +531,12 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   const pdfState = usePdfJs(file.bytes, file.id);
   const stageRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingCaretRef = useRef<{ start: number; end: number } | null>(null);
   const attemptedPages = useRef<Set<number>>(new Set());
 
   const [pageIndex, setPageIndex] = useState(0);
   const [blocksByPage, setBlocksByPage] = useState<PageBlocks>({});
+  const [pageRotations, setPageRotations] = useState<Record<number, number>>({});
   const [loadingPage, setLoadingPage] = useState(true);
   const [extractError, setExtractError] = useState<string | null>(null);
   const [edits, setEdits] = useState<EditMap>({});
@@ -626,6 +630,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     for (const url of createdUrlsRef.current) URL.revokeObjectURL(url);
     createdUrlsRef.current.clear();
     setBlocksByPage({});
+    setPageRotations({});
     setEdits({});
     setImages([]);
     setNewBlocks([]);
@@ -655,6 +660,25 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       setSelectedImageId(null);
     }
   }, [images, selectedImageId]);
+
+  // Rotación de cada página: el flujo de párrafos solo se aplica a páginas sin girar
+  // (en páginas con /Rotate no se puede quitar el texto original del content stream).
+  useEffect(() => {
+    const doc = pdfState.doc;
+    if (!doc || pdfState.forKey !== file.id) return;
+    let cancelled = false;
+    void doc
+      .getPage(pageIndex + 1)
+      .then((page) => {
+        if (cancelled) return;
+        const rotation = (((page.rotate ?? 0) % 360) + 360) % 360;
+        setPageRotations((current) => (current[pageIndex] === rotation ? current : { ...current, [pageIndex]: rotation }));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [file.id, pageIndex, pdfState.doc, pdfState.forKey]);
 
   // Extraer bloques de la página actual (una vez por página y archivo).
   useEffect(() => {
@@ -694,14 +718,51 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   }, [pageIndex, zoom]);
 
   const currentBlocks = blocksByPage[pageIndex] ?? [];
+
+  // Flujo tipo Word: si un párrafo crece o se acorta, los párrafos siguientes de
+  // su misma columna se desplazan lo necesario (títulos superiores, pies e
+  // imágenes se quedan donde estaban).
+  const flowShiftsByPage = useMemo(() => {
+    const result = new Map<number, Map<string, number>>();
+    for (const [key, blocks] of Object.entries(blocksByPage)) {
+      if (blocks.length === 0) continue;
+      if ((pageRotations[Number(key)] ?? 0) !== 0) continue;
+      const shifts = computeFlowShifts<EditState>(blocks, edits, blocks[0]!.pageHeight, isModified);
+      if (shifts.size > 0) result.set(Number(key), shifts);
+    }
+    return result;
+  }, [blocksByPage, edits, pageRotations]);
+
+  // Bloques extraídos con su posición ya desplazada por el flujo (para la vista
+  // previa y para las coordenadas que se envían al PDF).
+  const effectiveBlocksByPage = useMemo(() => {
+    const result: Record<number, ExtractedTextBlock[]> = {};
+    for (const [key, blocks] of Object.entries(blocksByPage)) {
+      const pageShifts = flowShiftsByPage.get(Number(key));
+      result[Number(key)] = pageShifts && pageShifts.size > 0
+        ? blocks.map((block) => {
+            const shift = pageShifts.get(block.id) ?? 0;
+            if (!shift) return block;
+            return {
+              ...block,
+              y: block.y + shift,
+              firstBaselineY: block.firstBaselineY + shift,
+              lines: block.lines.map((line) => ({ ...line, baselineY: line.baselineY + shift })),
+            };
+          })
+        : blocks;
+    }
+    return result;
+  }, [blocksByPage, flowShiftsByPage]);
+
   const blockById = useMemo(() => {
     const lookup: Record<string, ExtractedTextBlock> = {};
-    for (const blocks of Object.values(blocksByPage)) {
+    for (const blocks of Object.values(effectiveBlocksByPage)) {
       for (const block of blocks) lookup[block.id] = block;
     }
     for (const block of newBlocks) lookup[block.id] = block;
     return lookup;
-  }, [blocksByPage, newBlocks]);
+  }, [effectiveBlocksByPage, newBlocks]);
   const blockByIdRef = useRef(blockById);
   blockByIdRef.current = blockById;
 
@@ -713,10 +774,10 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   const pageWidthPt = pageSize.width || currentBlocks[0]?.pageWidth || 595.28;
   const pageHeightPt = pageSize.height || currentBlocks[0]?.pageHeight || 841.89;
   const pageScale = stageWidth > 0 && pageWidthPt > 0 ? stageWidth / pageWidthPt : 0;
-  // Bloques de la página: los extraídos del PDF más los cuadros de texto nuevos.
+  // Bloques de la página: extraídos (con el desplazamiento del flujo) + cuadros nuevos.
   const pageBlocks = useMemo(
-    () => [...currentBlocks, ...newBlocks.filter((block) => block.pageIndex === pageIndex)],
-    [currentBlocks, newBlocks, pageIndex],
+    () => [...(effectiveBlocksByPage[pageIndex] ?? []), ...newBlocks.filter((block) => block.pageIndex === pageIndex)],
+    [effectiveBlocksByPage, newBlocks, pageIndex],
   );
 
   const selectedBlock = selectedId ? (blockById[selectedId] ?? null) : null;
@@ -831,15 +892,38 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     setSelectedImageId(null);
   }, []);
 
-  // Enfocar el textarea al seleccionar un bloque o al deshacer/rehacer.
+  /** Clic sobre un texto original: abre la edición con el cursor en el punto pulsado. */
+  const selectBlockAtHit = (block: ExtractedTextBlock, event: ReactMouseEvent<HTMLButtonElement>) => {
+    const stage = stageRef.current;
+    const currentEdit = editsRef.current[block.id];
+    const pristine = !currentEdit || (currentEdit.text === block.text && !currentEdit.deleted);
+    pendingCaretRef.current = null;
+    if (pristine && !block.isNew && stage) {
+      const rect = stage.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const vx = ((event.clientX - rect.left) / rect.width) * pageWidthPt;
+        const vy = ((event.clientY - rect.top) / rect.height) * pageHeightPt;
+        const index = caretIndexFromPoint(block, currentEdit ?? makeEdit(block), vx, vy);
+        if (index !== null) pendingCaretRef.current = { start: index, end: index };
+      }
+    }
+    selectBlock(block.id);
+  };
+
+  // Enfocar el textarea al seleccionar un bloque o al deshacer/rehacer. Si se ha
+  // hecho clic en un punto del texto, el cursor se coloca ahí (como en Word).
   useEffect(() => {
     if (!selectedId) return;
     const element = textareaRef.current;
     if (!element) return;
     element.focus({ preventScroll: true });
+    const pending = pendingCaretRef.current;
+    pendingCaretRef.current = null;
     const length = element.value.length;
+    const start = pending ? Math.max(0, Math.min(pending.start, length)) : length;
+    const end = pending ? Math.max(0, Math.min(pending.end, length)) : length;
     try {
-      element.setSelectionRange(length, length);
+      element.setSelectionRange(start, end);
     } catch {
       // Algunos navegadores no permiten seleccionar mientras el elemento se acaba de montar.
     }
@@ -1386,6 +1470,11 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       op.setError('Haz clic sobre un texto y modifícalo, añade un texto nuevo o inserta una imagen antes de aplicar.');
       return;
     }
+    // Bloques originales (sin desplazamiento) para localizar su región de origen.
+    const rawById = new Map<string, ExtractedTextBlock>();
+    for (const blocks of Object.values(blocksByPage)) {
+      for (const block of blocks) rawById.set(block.id, block);
+    }
     // Mismo orden que en la vista previa: primero los textos originales y al
     // final los cuadros nuevos (que se dibujan encima de los anteriores).
     const orderedModified = [...modifiedList].sort(
@@ -1393,6 +1482,8 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     );
     const payloads: TextEditPayload[] = orderedModified.map(({ block, edit }) => {
       const isNew = Boolean(block.isNew);
+      const raw = isNew ? undefined : rawById.get(block.id);
+      const shifted = Boolean(raw) && Math.abs(block.y - raw!.y) > 0.01;
       return {
         pageIndex: block.pageIndex,
         text: edit.text,
@@ -1421,8 +1512,48 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
         // el tamaño e interlineado actuales; los textos originales la conservan.
         firstBaselineY: isNew ? block.y + baselineRatio(edit.family, edit.lineHeightFactor) * edit.fontSize : block.firstBaselineY,
         lineHeightFactor: edit.lineHeightFactor,
+        stripRegion: shifted && raw ? { x: raw.x, y: raw.y, width: raw.width + 1.5, height: raw.height } : undefined,
       };
     });
+
+    // Párrafos sin editar que el flujo ha desplazado: se redibujan en su nueva
+    // posición y su texto original se quita de la ubicación antigua.
+    const modifiedIds = new Set(orderedModified.map((item) => item.id));
+    const followPayloads: TextEditPayload[] = [];
+    for (const [pageKey, shifts] of flowShiftsByPage) {
+      const rawBlocks = blocksByPage[Number(pageKey)] ?? [];
+      for (const raw of rawBlocks) {
+        const shift = shifts.get(raw.id) ?? 0;
+        if (Math.abs(shift) < 0.01 || modifiedIds.has(raw.id)) continue;
+        const base = makeEdit(raw);
+        followPayloads.push({
+          pageIndex: raw.pageIndex,
+          text: raw.text,
+          fontSize: base.fontSize,
+          family: base.family,
+          bold: base.bold,
+          italic: base.italic,
+          underline: false,
+          strikethrough: false,
+          align: base.align,
+          color: base.color,
+          coverColor: base.coverColor,
+          deleted: false,
+          keepOriginalFont: true,
+          systemFontFamily: null,
+          sourceFontResource: raw.sourceFont?.resource ?? null,
+          x: raw.x,
+          y: raw.y + shift,
+          width: raw.width + 1.5,
+          height: raw.height,
+          firstBaselineY: raw.firstBaselineY + shift,
+          lineHeightFactor: raw.lineHeightFactor,
+          stripRegion: { x: raw.x, y: raw.y, width: raw.width + 1.5, height: raw.height },
+          followOnly: true,
+        });
+      }
+    }
+    const allTextPayloads = [...payloads, ...followPayloads];
 
     const backItems: ImageOverlayItem[] = images
       .filter((image) => image.layer === 'back')
@@ -1455,13 +1586,13 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       let bytes = file.bytes;
       // El texto editado y las imágenes «delante» se añaden encima del contenido;
       // las imágenes «detrás» se anteponen a la página para quedar debajo de todo.
-      if (payloads.length > 0) bytes = await applyTextEdits(bytes, payloads);
+      if (allTextPayloads.length > 0) bytes = await applyTextEdits(bytes, allTextPayloads);
       if (backItems.length > 0) bytes = await addImageOverlaysBehind(bytes, backItems);
       if (frontItems.length > 0) bytes = await addImageOverlays(bytes, frontItems);
       report(1, 1);
 
       const hasImages = images.length > 0;
-      const onlyImages = payloads.length === 0 && hasImages;
+      const onlyImages = allTextPayloads.length === 0 && hasImages;
       const onlyNewText = editedExistingCount === 0 && newTextCount > 0 && !hasImages;
       const suffix = onlyImages
         ? 'con-imagenes'
@@ -1474,7 +1605,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       await replaceFile({ bytes, name: outputName, origin: 'tool', pageCount: file.pageCount });
 
       const pages = [
-        ...new Set([...payloads.map((item) => item.pageIndex + 1), ...images.map((image) => image.pageIndex + 1)]),
+        ...new Set([...allTextPayloads.map((item) => item.pageIndex + 1), ...images.map((image) => image.pageIndex + 1)]),
       ].sort((a, b) => a - b);
       const firstPage = pages[0] ?? 1;
       const counts: string[] = [];
@@ -1494,6 +1625,9 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       stats.push({ label: 'Páginas', value: pages.join(', ') });
       stats.push({ label: 'Tamaño', value: formatBytes(bytes.byteLength) });
       const notes: string[] = [];
+      if (followPayloads.length > 0) {
+        notes.push('Los párrafos siguientes de la misma columna se han desplazado para acompañar el nuevo alto del texto.');
+      }
       if (editedExistingCount > 0) {
         notes.push(
           'Cada texto editado se redibuja en su posición original conservando su tipografía (o una equivalente métrica si el PDF no incluye todos los caracteres); el texto sustituido se elimina del PDF.',
@@ -1904,6 +2038,26 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
               {pageScale > 0 ? (
                 <div className="text-blocks-layer">
+                  {/* Tapa el texto original (en el lienzo) de los párrafos que el flujo
+                      ha desplazado; se dibujan de nuevo en su nueva posición. */}
+                  {currentBlocks.map((block) => {
+                    const shift = flowShiftsByPage.get(pageIndex)?.get(block.id) ?? 0;
+                    if (Math.abs(shift) < 0.01) return null;
+                    return (
+                      <span
+                        key={`flow-mask-${block.id}`}
+                        className="text-flow-mask"
+                        aria-hidden="true"
+                        style={{
+                          left: `${block.x * pageScale}px`,
+                          top: `${block.y * pageScale}px`,
+                          width: `${Math.max(10, block.width * pageScale + 2)}px`,
+                          height: `${Math.max(8, block.height * pageScale)}px`,
+                          backgroundColor: block.coverColor,
+                        }}
+                      />
+                    );
+                  })}
                   {pageBlocks.map((block) => {
                     if (block.isNew) return renderNewTextBlock(block);
                     const edit = edits[block.id];
@@ -1968,8 +2122,11 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                       );
                     }
 
-                    if (edit) {
-                      if (edit.deleted) {
+                    const flowShift = flowShiftsByPage.get(pageIndex)?.get(block.id) ?? 0;
+                    // Los párrafos que el flujo desplaza se dibujan en su nueva posición
+                    // aunque no estén editados (el texto original queda tapado por la máscara).
+                    if (edit || Math.abs(flowShift) > 0.01) {
+                      if (edit?.deleted) {
                         return (
                           <button
                             key={block.id}
@@ -1983,37 +2140,41 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                           </button>
                         );
                       }
-                      const aligned = sourceAlignedBox(block, edit, pageScale);
-                      const useSourceFont = edit.keepOriginalFont && Boolean(block.sourceFont);
+                      const display = edit ?? makeEdit(block);
+                      const aligned = sourceAlignedBox(block, display, pageScale);
+                      const useSourceFont = display.keepOriginalFont && Boolean(block.sourceFont);
                       return (
                         <button
                           key={block.id}
                           type="button"
-                          className="text-block-preview"
+                          className={`text-block-preview ${edit ? '' : 'is-flow-preview'}`}
                           style={{
                             ...boxStyle,
                             top: `${aligned.top * pageScale}px`,
                             paddingTop: `${aligned.paddingTop}px`,
                             minHeight: `${aligned.minHeight}px`,
-                            fontSize: `${edit.fontSize * pageScale}px`,
-                            lineHeight: edit.lineHeightFactor,
+                            fontSize: `${display.fontSize * pageScale}px`,
+                            lineHeight: display.lineHeightFactor,
                             fontFamily: useSourceFont
-                              ? cssFontStackForSource(block.sourceFont, edit.family)
-                              : edit.systemFamily
-                                ? cssFontStackForFamily(edit.systemFamily, edit.family)
-                                : cssFontFamily(edit.family),
-                            fontWeight: edit.bold ? 700 : 400,
-                            fontStyle: edit.italic ? 'italic' : 'normal',
-                            textDecoration: textDecorationFor(edit),
-                            textAlign: edit.align,
-                            color: edit.color,
-                            backgroundColor: edit.transparentBackground ? 'transparent' : edit.coverColor,
+                              ? cssFontStackForSource(block.sourceFont, display.family)
+                              : display.systemFamily
+                                ? cssFontStackForFamily(display.systemFamily, display.family)
+                                : cssFontFamily(display.family),
+                            fontWeight: display.bold ? 700 : 400,
+                            fontStyle: display.italic ? 'italic' : 'normal',
+                            textDecoration: textDecorationFor(display),
+                            textAlign: display.align,
+                            color: display.color,
+                            backgroundColor: display.transparentBackground ? 'transparent' : display.coverColor,
                           }}
-                          onClick={() => selectBlock(block.id)}
-                          aria-label={`Editar texto: ${snippet(edit.text)}`}
-                          title="Haz clic para seguir editando"
+                          onClick={(event) => {
+                            if (edit) selectBlock(block.id);
+                            else selectBlockAtHit(block, event);
+                          }}
+                          aria-label={`Editar texto: ${snippet(display.text)}`}
+                          title={edit ? 'Haz clic para seguir editando' : 'Haz clic para editar este texto'}
                         >
-                          {edit.text || ' '}
+                          {display.text || ' '}
                         </button>
                       );
                     }
@@ -2024,7 +2185,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                         type="button"
                         className="text-hit"
                         style={{ ...boxStyle, height: `${Math.max(8, block.height * pageScale)}px` }}
-                        onClick={() => selectBlock(block.id)}
+                        onClick={(event) => selectBlockAtHit(block, event)}
                         aria-label={`Editar texto: ${snippet(block.text)}`}
                         title="Haz clic para editar este texto"
                       />
@@ -2073,7 +2234,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
             </p>
           ) : (
             <p className="stage-empty-hint">
-              <strong>Haz clic sobre cualquier texto</strong> para reescribirlo directamente en la página y usa las herramientas de la derecha. También puedes <strong>añadir textos nuevos</strong> e <strong>insertar imágenes</strong> y arrastrarlos por la página. Pulsa <kbd>Esc</kbd> o fuera del texto para terminar ese bloque.
+              <strong>Haz clic sobre cualquier texto</strong> para escribir directamente donde pulsas: si el párrafo crece o se acorta, los párrafos siguientes de su columna se desplazan solos y los títulos, pies e imágenes se quedan en su sitio. También puedes <strong>añadir textos nuevos</strong> e <strong>insertar imágenes</strong>. Pulsa <kbd>Esc</kbd> o fuera del texto para terminar.
             </p>
           )}
 
