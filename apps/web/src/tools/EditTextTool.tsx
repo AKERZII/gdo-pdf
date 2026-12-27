@@ -486,23 +486,36 @@ function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, o
       }}
       onClick={(event) => {
         const element = event.currentTarget;
+        const clickX = event.clientX;
+        const clickY = event.clientY;
         // En regiones unificadas los párrafos se separan con líneas en blanco para
         // reproducir el espaciado original. Si se pulsa en ese hueco (que parece
-        // vacío), el cursor se lleva al final del párrafo anterior o al inicio del
-        // siguiente según la mitad pulsada, en vez de dejar escribir caracteres
-        // sueltos en una línea en blanco intermedia.
+        // vacío), el cursor se lleva al carácter más cercano del párrafo de arriba
+        // o de abajo según dónde se pulse, como en un procesador de textos.
         window.setTimeout(() => {
           const value = element.value;
           const start = element.selectionStart;
           if (start !== element.selectionEnd) return;
           if (start <= 0 || start >= value.length) return;
           if (value[start - 1] !== '\n' || value[start] !== '\n') return;
+          const rect = element.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0 && scale > 0) {
+            const vx = block.x + (clickX - rect.left) / scale;
+            const vy =
+              block.firstBaselineY -
+              baselineRatio(block.family, edit.lineHeightFactor) * edit.fontSize +
+              (clickY - rect.top) / scale;
+            const index = caretIndexFromFlowPoint(block, edit, vx, vy);
+            if (index !== null) {
+              element.setSelectionRange(index, index);
+              return;
+            }
+          }
           let runStart = start - 1;
           while (runStart > 0 && value[runStart - 1] === '\n') runStart -= 1;
           let runEnd = start;
           while (runEnd + 1 < value.length && value[runEnd + 1] === '\n') runEnd += 1;
-          const advances = runEnd - runStart;
-          const target = start - runStart <= advances / 2 ? runStart : runEnd + 1;
+          const target = start - runStart <= (runEnd - runStart) / 2 ? runStart : runEnd + 1;
           element.setSelectionRange(target, target);
         }, 0);
       }}
@@ -922,28 +935,6 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     [effectiveBlocksByPage, newBlocks, pageIndex],
   );
 
-  // Lista del panel derecho: cada región de flujo aparece como un solo texto
-  // (sus párrafos unificados) en lugar de repetirse bloque a bloque.
-  const pageListItems = useMemo(() => {
-    const regionsResult = flowRegionsByPage.get(pageIndex);
-    const effectiveRegions = effectiveRegionsByPage.get(pageIndex);
-    const effectiveBlocks = new Map((effectiveBlocksByPage[pageIndex] ?? []).map((block) => [block.id, block]));
-    const items: ExtractedTextBlock[] = [];
-    const seenRegions = new Set<string>();
-    for (const raw of currentBlocks) {
-      const region = regionsResult?.byBlockId.get(raw.id);
-      if (region) {
-        if (seenRegions.has(region.id)) continue;
-        seenRegions.add(region.id);
-        items.push(effectiveRegions?.get(region.id) ?? region.block);
-      } else {
-        items.push(effectiveBlocks.get(raw.id) ?? raw);
-      }
-    }
-    items.push(...newBlocks.filter((block) => block.pageIndex === pageIndex));
-    return items;
-  }, [currentBlocks, flowRegionsByPage, effectiveRegionsByPage, effectiveBlocksByPage, newBlocks, pageIndex]);
-
   // Elementos que se dibujan en la página: bloques sueltos y regiones activas o
   // seleccionadas (que sustituyen a sus párrafos). Los cuadros nuevos van aparte.
   const renderItemsByPage = useMemo(() => {
@@ -1182,19 +1173,6 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     selectBlock(block.id);
   };
 
-  /** Clic en la lista de textos: si el bloque pertenece a una región, se abre la región. */
-  const selectListBlock = (block: ExtractedTextBlock) => {
-    const region = regionByBlockIdRef.current.get(block.id);
-    if (region) {
-      const start = region.lineStarts[block.id]?.[0] ?? 0;
-      pendingCaretRef.current = { start, end: start };
-      selectBlock(region.id);
-    } else {
-      pendingCaretRef.current = null;
-      selectBlock(block.id);
-    }
-  };
-
   // Enfocar el textarea al seleccionar un bloque o al deshacer/rehacer. Si se ha
   // hecho clic en un punto del texto, el cursor se coloca ahí (como en Word).
   useEffect(() => {
@@ -1328,33 +1306,6 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     setSelectedId(null);
     const indexOnPage = newBlocksRef.current.filter((block) => block.pageIndex === pageIndex).length;
     const block = makeNewTextBlock(pageIndex, pageWidthPt, pageHeightPt, indexOnPage);
-    commitNewBlocks([...newBlocksRef.current, block]);
-    setSelectedId(block.id);
-  };
-
-  /**
-   * Doble clic en una zona vacía de la página: crea ahí mismo un cuadro de texto
-   * nuevo y transparente, listo para escribir (como escribir en una hoja en blanco).
-   */
-  const addNewTextBlockAt = (vx: number, vy: number) => {
-    if (op.busy || loadingPage) return;
-    if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
-    discardEmptyNewText();
-    setSelectedImageId(null);
-    setSelectedId(null);
-    const indexOnPage = newBlocksRef.current.filter((block) => block.pageIndex === pageIndex).length;
-    const base = makeNewTextBlock(pageIndex, pageWidthPt, pageHeightPt, indexOnPage);
-    const width = Math.max(90, Math.min(Math.round(pageWidthPt * 0.55), Math.round(pageWidthPt - vx - 16)));
-    const x = Math.max(8, Math.min(Math.round(vx - 4), Math.max(8, pageWidthPt - width - 8)));
-    const y = Math.max(12, Math.min(Math.round(vy - NEW_TEXT_FONT_SIZE * 0.9), Math.max(12, pageHeightPt - 48)));
-    const block: ExtractedTextBlock = {
-      ...base,
-      x,
-      y,
-      width,
-      firstBaselineY: y + NEW_TEXT_FONT_SIZE * 0.9,
-      align: 'left',
-    };
     commitNewBlocks([...newBlocksRef.current, block]);
     setSelectedId(block.id);
   };
@@ -1733,21 +1684,6 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     setPageIndex(clamped);
   };
 
-  const resetBlock = () => {
-    const id = selectedIdRef.current;
-    if (!id) return;
-    const current = editsRef.current;
-    if (!current[id]) return;
-    pushPast(activeSnapshotRef.current);
-    const next = { ...current };
-    delete next[id];
-    editsRef.current = next;
-    setEdits(next);
-    setActiveFromRefs(next, imagesRef.current, newBlocksRef.current);
-    setSelectedId(null);
-    setResetToken((value) => value + 1);
-  };
-
   const removeBlock = () => {
     const id = selectedIdRef.current;
     const block = id ? blockByIdRef.current[id] : null;
@@ -1934,7 +1870,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       const firstPage = pages[0] ?? 1;
       const counts: string[] = [];
       if (editedExistingCount > 0) {
-        counts.push(`${editedExistingCount} ${editedExistingCount === 1 ? 'bloque de texto editado' : 'bloques de texto editados'}`);
+        counts.push(`${editedExistingCount} ${editedExistingCount === 1 ? 'texto editado' : 'textos editados'}`);
       }
       if (newTextCount > 0) {
         counts.push(`${newTextCount} ${newTextCount === 1 ? 'texto nuevo' : 'textos nuevos'}`);
@@ -2421,31 +2357,11 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
               onClick={(event) => {
                 const target = event.target as HTMLElement | null;
                 if (target?.closest('.text-block-editor, .text-block-preview, .text-hit, .text-block-deleted, .image-object, .new-text-frame, .text-block-new-empty')) return;
-                if (op.busy || loadingPage) return;
-                // Como en una hoja en blanco: hacer clic en una zona vacía de la
-                // página coloca el cursor ahí para escribir directamente.
-                const stage = stageRef.current;
-                if (!stage) return;
-                const rect = stage.getBoundingClientRect();
-                if (rect.width <= 0 || rect.height <= 0) return;
-                const vx = ((event.clientX - rect.left) / rect.width) * pageWidthPt;
-                const vy = ((event.clientY - rect.top) / rect.height) * pageHeightPt;
-                addNewTextBlockAt(vx, vy);
+                // Clic en una zona vacía: solo termina la edición en curso. Para
+                // añadir texto nuevo se usa el botón «Añadir texto».
+                clearSelection();
               }}
-              onDoubleClick={(event) => {
-                const target = event.target as HTMLElement | null;
-                if (target?.closest('.text-block-editor, .text-block-preview, .text-hit, .text-block-deleted, .image-object, .new-text-frame, .text-block-new-empty')) return;
-                if (op.busy || loadingPage) return;
-                const stage = stageRef.current;
-                if (!stage) return;
-                const rect = stage.getBoundingClientRect();
-                if (rect.width <= 0 || rect.height <= 0) return;
-                const vx = ((event.clientX - rect.left) / rect.width) * pageWidthPt;
-                const vy = ((event.clientY - rect.top) / rect.height) * pageHeightPt;
-                event.preventDefault();
-                addNewTextBlockAt(vx, vy);
-              }}
-              aria-label={`Página ${pageIndex + 1} del documento. Haz clic en un texto para editarlo, haz doble clic en una zona vacía para escribir ahí o inserta una imagen.`}
+              aria-label={`Página ${pageIndex + 1} del documento. Haz clic en un texto para editarlo o usa Añadir texto para crear uno nuevo.`}
             >
               <PdfPageCanvas
                 doc={pdfState.doc}
@@ -2673,14 +2589,14 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
           <RunProgress busy={op.busy} progress={op.progress} label="Aplicando los cambios al PDF" />
 
           <div className="text-stage-footer">
-            <span
-              className="text-stage-tip"
-              title="Haz clic sobre cualquier texto para escribir donde pulsas; si el párrafo crece o se acorta, los párrafos siguientes de su columna se desplazan solos y los títulos, pies e imágenes se quedan en su sitio. Haz clic en una zona vacía para escribir ahí mismo. Pulsa Esc o fuera del texto para terminar."
-            >
-              {!loadingPage && !extractError && (blocksByPage[pageIndex]?.length ?? 0) === 0
-                ? 'Sin texto editable en esta página: puedes añadir texto con «Añadir texto».'
-                : 'Haz clic en un texto para editarlo o en una zona vacía para escribir. Pulsa Esc para terminar.'}
-            </span>
+              <span
+                className="text-stage-tip"
+                title="Haz clic sobre cualquier texto para escribir donde pulsas; si el párrafo crece o se acorta, los párrafos siguientes de su columna se desplazan solos y los títulos, pies e imágenes se quedan en su sitio. Para añadir un texto nuevo usa el botón «Añadir texto». Pulsa Esc o fuera del texto para terminar."
+              >
+                {!loadingPage && !extractError && (blocksByPage[pageIndex]?.length ?? 0) === 0
+                  ? 'Sin texto editable en esta página: puedes añadir texto con «Añadir texto».'
+                  : 'Haz clic en un texto para editarlo. Para añadir texto nuevo, usa «Añadir texto».'}
+              </span>
             <div className="text-stage-actions">
               <span className="form-actions-note">{changesLabel}</span>
               <Button variant="primary" size="md" loading={op.busy} icon={<Check size={17} />} onClick={() => void run()}>
@@ -3017,9 +2933,6 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
                 {hasSelection && selectedBlock ? (
                   <div className="format-actions">
-                    <Button variant="ghost" size="sm" icon={<RotateCcw size={15} />} onClick={resetBlock} disabled={!edits[selectedBlock.id]}>
-                      Restablecer bloque
-                    </Button>
                     <Button variant="ghost" size="sm" onClick={clearSelection}>
                       Terminar edición
                     </Button>
@@ -3031,7 +2944,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
           )}
 
           {images.length > 0 ? (
-            <details className="panel text-blocks-card image-objects-card text-list-card" open>
+            <details className="panel text-blocks-card image-objects-card" open>
               <summary>
                 <span>Imágenes insertadas ({images.length})</span>
                 <ChevronRight size={16} aria-hidden="true" />
@@ -3059,57 +2972,6 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
               </div>
             </details>
           ) : null}
-
-          <details className="panel text-blocks-card text-list-card" open>
-            <summary>
-              <span>Textos de esta página ({loadingPage ? '…' : pageListItems.length})</span>
-              <ChevronRight size={16} aria-hidden="true" />
-            </summary>
-            <div className="text-blocks-list">
-              {loadingPage && pageListItems.length === 0 ? (
-                <span className="field-hint">Analizando la página…</span>
-              ) : pageListItems.length === 0 ? (
-                <span className="field-hint">No hay texto editable en esta página.</span>
-              ) : (
-                pageListItems.map((block) => {
-                  const edit = edits[block.id];
-                  const modified = isModified(block, edit);
-                  const fullText = edit?.deleted ? '(eliminado) ' + block.text : (edit?.text ?? block.text);
-                  // En una región unificada se indica cuántos párrafos más incluye,
-                  // para que no parezca que faltan textos en la lista.
-                  const regionParagraphs = block.isRegion
-                    ? fullText.split(/\n+/).map((part) => part.trim()).filter(Boolean)
-                    : [];
-                  const copy = block.isNew
-                    ? edit?.text.trim()
-                      ? snippet(edit.text, 52)
-                      : 'Cuadro de texto nuevo (vacío)'
-                    : block.isRegion && regionParagraphs.length > 1
-                      ? `${snippet(regionParagraphs[0]!, 32)} (+${regionParagraphs.length - 1} párrafos)`
-                      : snippet(fullText, 52);
-                  return (
-                    <button
-                      key={block.id}
-                      type="button"
-                      className={`text-block-item ${selectedId === block.id ? 'is-selected' : ''} ${modified ? 'is-modified' : ''}`}
-                      onClick={() => selectListBlock(block)}
-                      title={
-                        block.isRegion
-                          ? 'Párrafos unidos como un solo texto: al hacer clic en cualquiera de ellos se editan todos seguidos.'
-                          : undefined
-                      }
-                    >
-                      <span className="text-block-item-copy">{copy}</span>
-                      <span className="text-block-item-meta">
-                        {block.isNew ? 'Nuevo' : block.isRegion ? `${block.fontSize} pt · unido` : `${block.fontSize} pt`}
-                        {modified ? <i aria-label="Modificado" /> : null}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </details>
         </aside>
       </div>
     </div>
