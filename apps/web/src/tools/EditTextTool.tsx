@@ -82,7 +82,6 @@ import {
 import { buildOutputName, fileBaseName, formatBytes, newId } from '../lib/files';
 import {
   ErrorBanner,
-  FileContextCard,
   ResultPanel,
   RunProgress,
   ToolHeader,
@@ -767,9 +766,8 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     return () => observer.disconnect();
   }, [pageIndex, zoom]);
 
-  // Medir el marco de la página (ancho útil y alto máximo visible, el mismo
-  // min(72vh, 920px) de `.text-stage-scroll`) para mostrar la hoja completa sin
-  // necesidad de hacer scroll cuando el zoom está en «Ajuste».
+  // Medir el marco de la página (ancho y alto útiles, ya sin su relleno) para
+  // calcular el zoom «Ajuste»: la hoja entera cabe en el marco sin scroll.
   useEffect(() => {
     const node = stageScrollRef.current;
     if (!node) return;
@@ -777,15 +775,9 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       const style = window.getComputedStyle(node);
       const padX = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
       const padY = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
-      // Además del alto máximo del marco (min(72vh, 920px) en CSS), se descuenta
-      // lo que ocupa la cabecera para que la hoja entera quepa en la ventana sin
-      // tener que hacer scroll ni dentro del marco ni en la página.
-      const topInDocument = node.getBoundingClientRect().top + window.scrollY;
-      const visibleHeight = window.innerHeight - topInDocument - 12;
-      const maxHeight = Math.max(260, Math.min(window.innerHeight * 0.72, 920, visibleHeight));
       setStageViewport({
         width: Math.max(0, node.clientWidth - padX),
-        height: Math.max(0, maxHeight - padY),
+        height: Math.max(0, node.clientHeight - padY),
       });
     };
     update();
@@ -2344,8 +2336,12 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   };
 
   return (
-    <div className="tool-page">
-      <ToolHeader {...EDIT_META} />
+    <div className="tool-page text-editor-page">
+      {/* En pantallas estrechas se mantiene la cabecera; en escritorio el editor
+          ocupa toda la ventana y la cabecera se oculta para no quitar espacio. */}
+      <div className="text-editor-mobile-head">
+        <ToolHeader {...EDIT_META} />
+      </div>
 
       <div className="text-editor-layout">
         <section className="panel text-stage-panel">
@@ -2673,29 +2669,28 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
             </div>
           ) : null}
 
-          {!loadingPage && !extractError && (blocksByPage[pageIndex]?.length ?? 0) === 0 ? (
-            <p className="stage-empty-hint">
-              No se ha encontrado texto editable en esta página. Puede ser una imagen escaneada o texto girado; puedes añadir texto nuevo con <strong>Añadir texto</strong>.
-            </p>
-          ) : (
-            <p className="stage-empty-hint">
-              <strong>Haz clic sobre cualquier texto</strong> para escribir directamente donde pulsas: si el párrafo crece o se acorta, los párrafos siguientes de su columna se desplazan solos y los títulos, pies e imágenes se quedan en su sitio. También puedes <strong>hacer clic en una zona vacía</strong> para escribir ahí mismo, usar <strong>Añadir texto</strong> o <strong>Insertar imagen</strong>. Pulsa <kbd>Esc</kbd> o fuera del texto para terminar.
-            </p>
-          )}
-
           <ErrorBanner message={op.error} />
           <RunProgress busy={op.busy} progress={op.progress} label="Aplicando los cambios al PDF" />
 
-          <div className="form-actions form-actions-between">
-            <Button variant="primary" size="lg" loading={op.busy} icon={<Check size={18} />} onClick={() => void run()}>
-              Aplicar cambios al PDF
-            </Button>
-            <span className="form-actions-note">{changesLabel}</span>
+          <div className="text-stage-footer">
+            <span
+              className="text-stage-tip"
+              title="Haz clic sobre cualquier texto para escribir donde pulsas; si el párrafo crece o se acorta, los párrafos siguientes de su columna se desplazan solos y los títulos, pies e imágenes se quedan en su sitio. Haz clic en una zona vacía para escribir ahí mismo. Pulsa Esc o fuera del texto para terminar."
+            >
+              {!loadingPage && !extractError && (blocksByPage[pageIndex]?.length ?? 0) === 0
+                ? 'Sin texto editable en esta página: puedes añadir texto con «Añadir texto».'
+                : 'Haz clic en un texto para editarlo o en una zona vacía para escribir. Pulsa Esc para terminar.'}
+            </span>
+            <div className="text-stage-actions">
+              <span className="form-actions-note">{changesLabel}</span>
+              <Button variant="primary" size="md" loading={op.busy} icon={<Check size={17} />} onClick={() => void run()}>
+                Aplicar cambios al PDF
+              </Button>
+            </div>
           </div>
         </section>
 
         <aside className="tool-side text-edit-side">
-          <FileContextCard file={file} />
 
           {selectedImage ? (
             <ImageInspectorCard
@@ -3036,7 +3031,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
           )}
 
           {images.length > 0 ? (
-            <details className="panel text-blocks-card image-objects-card" open>
+            <details className="panel text-blocks-card image-objects-card text-list-card" open>
               <summary>
                 <span>Imágenes insertadas ({images.length})</span>
                 <ChevronRight size={16} aria-hidden="true" />
@@ -3065,7 +3060,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
             </details>
           ) : null}
 
-          <details className="panel text-blocks-card" open>
+          <details className="panel text-blocks-card text-list-card" open>
             <summary>
               <span>Textos de esta página ({loadingPage ? '…' : pageListItems.length})</span>
               <ChevronRight size={16} aria-hidden="true" />
