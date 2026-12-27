@@ -262,7 +262,7 @@ Si el contenedor prefiere no usar el backend local para actualizaciones, puede i
 
 ## Plan de trabajo sugerido para la fase de escritorio
 
-1. **Semana 1:** crear `apps/desktop` con Electron + Vite/TS para el main/preload; arrancar Express en proceso en `127.0.0.1:0`; cargar la web; inyectar `gdoDesktop`; verificar que el editor, las 15 herramientas y las descargas funcionan en la ventana.
+1. **Semana 1:** crear `apps/desktop` con Electron + Vite/TS para el main/preload; arrancar Express en proceso en `127.0.0.1:0`; cargar la web; inyectar `gdoDesktop`; verificar que el editor, las 14 herramientas y las descargas funcionan en la ventana.
 2. **Semana 2:** diálogos nativos de guardado, apertura con `.pdf`, instancia única, menú, iconos, `electron-builder` para Windows/macOS/Linux en modo borrador.
 3. **Semana 3:** actualizador (electron-updater o variante 2), publicación de artefactos y feed 1.1.0 real, prueba de actualización desde 1.0.0 en las tres plataformas.
 4. **Semana 4:** firma de código, notarización, instaladores limpios, pruebas en equipos sin entorno de desarrollo, documentación de soporte y checklist de privacidad (sin base de datos, sin telemetría por defecto).
@@ -272,7 +272,7 @@ Si el contenedor prefiere no usar el backend local para actualizaciones, puede i
 - [ ] La app arranca sin Node instalado en el equipo del usuario.
 - [ ] El backend solo escucha en `127.0.0.1` y no hay base de datos ni carpeta de documentos.
 - [ ] `window.gdoDesktop` informa plataforma y versión correctas.
-- [ ] Las 15 herramientas producen los mismos resultados que en web (probar páginas rotadas y firma).
+- [ ] Las 14 herramientas producen los mismos resultados que en web (probar páginas rotadas y firma).
 - [ ] Guardar y abrir usan diálogos nativos; los archivos no se envían a red.
 - [ ] Actualización 1.0.0 → 1.1.0 verificada en Windows, macOS y Linux; un SHA-256 o firma incorrectos se rechazan.
 - [ ] Instaladores firmados (Windows) y notarizados (macOS); sin avisos de seguridad graves.

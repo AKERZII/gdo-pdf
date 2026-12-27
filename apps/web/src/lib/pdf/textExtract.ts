@@ -36,6 +36,8 @@ export interface ExtractedTextBlock {
   pageHeight: number;
   /** Fuente original detectada en los recursos del PDF (null si no se pudo resolver). */
   sourceFont?: PdfSourceFont | null;
+  /** Cuadro de texto nuevo creado dentro del editor (no procede del PDF original). */
+  isNew?: boolean;
 }
 
 interface RawItem {

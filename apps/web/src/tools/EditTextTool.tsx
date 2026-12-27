@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -18,6 +19,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FilePenLine,
+  GripVertical,
   ImagePlus,
   Italic,
   LoaderCircle,
@@ -29,6 +31,7 @@ import {
   RotateCcw,
   Strikethrough,
   Trash2,
+  Type,
   Underline,
   Undo2,
 } from 'lucide-react';
@@ -47,7 +50,7 @@ import {
   type TextEditPayload,
 } from '../lib/pdf/engine';
 import { extractPageTextBlocks, type ExtractedTextBlock } from '../lib/pdf/textExtract';
-import { CSS_FONT_METRICS, cssFontFamily, type TextAlign } from '../lib/pdf/textLayout';
+import { CSS_FONT_METRICS, baselineRatio, cssFontFamily, type TextAlign } from '../lib/pdf/textLayout';
 import {
   cssFontStackForFamily,
   cssFontStackForSource,
@@ -88,7 +91,7 @@ import {
 const EDIT_META = {
   category: 'Editar',
   title: 'Editar texto',
-  description: 'Haz clic sobre cualquier texto del PDF para reescribirlo y darle formato, o inserta imágenes y colócalas sobre la página, como en un procesador de textos.',
+  description: 'Reescribe los textos del PDF con formato, añade cuadros de texto nuevos e inserta imágenes sobre la página, como en un procesador de textos.',
   icon: <FilePenLine size={26} />,
   tint: 'blue',
 } as const;
@@ -105,6 +108,8 @@ interface EditState {
   lineHeightFactor: number;
   color: string;
   coverColor: string;
+  /** Fondo transparente (cuadros de texto nuevos sin relleno). */
+  transparentBackground: boolean;
   deleted: boolean;
   /** Conservar la tipografía original del PDF (por defecto). */
   keepOriginalFont: boolean;
@@ -115,10 +120,11 @@ interface EditState {
 type EditMap = Record<string, EditState>;
 type PageBlocks = Record<number, ExtractedTextBlock[]>;
 
-/** Estado que guarda el historial (deshacer/rehacer): textos + imágenes. */
+/** Estado que guarda el historial (deshacer/rehacer): textos + imágenes + cuadros nuevos. */
 interface WorkspaceSnapshot {
   edits: EditMap;
   images: InsertedImage[];
+  newBlocks: ExtractedTextBlock[];
 }
 
 const LINE_SPACING_MIN = 0.8;
@@ -126,6 +132,11 @@ const LINE_SPACING_MAX = 3;
 const LINE_SPACING_STEP = 0.05;
 const DEFAULT_FONT_SIZE = 12;
 const DEFAULT_LINE_SPACING = 1.2;
+const NEW_TEXT_FONT_SIZE = 16;
+const NEW_TEXT_LINE_SPACING = 1.2;
+const NEW_TEXT_WIDTH_FRACTION = 0.4;
+const NEW_TEXT_MIN_WIDTH_PT = 48;
+const NEW_TEXT_DEFAULT_COLOR = '#18191B';
 
 const TEXT_SWATCHES = [
   { hex: '#18191B', name: 'Tinta' },
@@ -154,9 +165,47 @@ function makeEdit(block: ExtractedTextBlock): EditState {
     lineHeightFactor: block.lineHeightFactor,
     color: block.color.toUpperCase(),
     coverColor: block.coverColor.toUpperCase(),
+    transparentBackground: Boolean(block.isNew),
     deleted: false,
-    keepOriginalFont: true,
+    keepOriginalFont: !block.isNew,
     systemFamily: null,
+  };
+}
+
+/** Crea un cuadro de texto nuevo (vacío) centrado horizontalmente en la página. */
+function makeNewTextBlock(
+  pageIndex: number,
+  pageWidth: number,
+  pageHeight: number,
+  indexOnPage: number,
+): ExtractedTextBlock {
+  const width = Math.round(pageWidth * NEW_TEXT_WIDTH_FRACTION);
+  const offset = Math.min(0.12, indexOnPage * 0.035);
+  const x = Math.round(clamp(pageWidth * 0.3 + pageWidth * offset, 8, Math.max(8, pageWidth - width - 8)));
+  const y = Math.round(clamp(pageHeight * 0.36 + pageHeight * offset, 12, Math.max(12, pageHeight - 64)));
+  return {
+    id: newId('ntext'),
+    pageIndex,
+    pageNumber: pageIndex + 1,
+    text: '',
+    x,
+    y,
+    width,
+    height: Math.round(NEW_TEXT_FONT_SIZE * NEW_TEXT_LINE_SPACING),
+    firstBaselineY: y + NEW_TEXT_FONT_SIZE * 0.9,
+    lineHeightFactor: NEW_TEXT_LINE_SPACING,
+    fontSize: NEW_TEXT_FONT_SIZE,
+    family: 'sans',
+    bold: false,
+    italic: false,
+    align: 'left',
+    color: NEW_TEXT_DEFAULT_COLOR,
+    coverColor: '#FFFFFF',
+    lines: [],
+    pageWidth,
+    pageHeight,
+    sourceFont: null,
+    isNew: true,
   };
 }
 
@@ -187,6 +236,7 @@ function sameEdit(a: EditState, b: EditState): boolean {
     Math.abs(a.lineHeightFactor - b.lineHeightFactor) < 0.0005 &&
     a.color.toUpperCase() === b.color.toUpperCase() &&
     a.coverColor.toUpperCase() === b.coverColor.toUpperCase() &&
+    a.transparentBackground === b.transparentBackground &&
     a.deleted === b.deleted &&
     a.keepOriginalFont === b.keepOriginalFont &&
     a.systemFamily === b.systemFamily
@@ -202,8 +252,30 @@ function editsEqual(a: EditMap, b: EditMap): boolean {
   });
 }
 
+function cloneNewBlocks(blocks: ExtractedTextBlock[]): ExtractedTextBlock[] {
+  return blocks.map((block) => ({ ...block }));
+}
+
+function newBlocksEqual(a: ExtractedTextBlock[], b: ExtractedTextBlock[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((block, index) => {
+    const other = b[index]!;
+    return (
+      block.id === other.id &&
+      block.pageIndex === other.pageIndex &&
+      Math.abs(block.x - other.x) < 0.001 &&
+      Math.abs(block.y - other.y) < 0.001 &&
+      Math.abs(block.width - other.width) < 0.001
+    );
+  });
+}
+
 function cloneSnapshot(snapshot: WorkspaceSnapshot): WorkspaceSnapshot {
-  return { edits: cloneEdits(snapshot.edits), images: cloneImages(snapshot.images) };
+  return {
+    edits: cloneEdits(snapshot.edits),
+    images: cloneImages(snapshot.images),
+    newBlocks: cloneNewBlocks(snapshot.newBlocks),
+  };
 }
 
 function sameRect(a: ImageRect, b: ImageRect): boolean {
@@ -234,11 +306,13 @@ function imagesEqual(a: InsertedImage[], b: InsertedImage[]): boolean {
 }
 
 function sameSnapshot(a: WorkspaceSnapshot, b: WorkspaceSnapshot): boolean {
-  return editsEqual(a.edits, b.edits) && imagesEqual(a.images, b.images);
+  return editsEqual(a.edits, b.edits) && imagesEqual(a.images, b.images) && newBlocksEqual(a.newBlocks, b.newBlocks);
 }
 
 function isModified(block: ExtractedTextBlock, edit: EditState | undefined): boolean {
   if (!edit) return false;
+  // Un cuadro de texto nuevo solo cuenta como cambio cuando tiene contenido.
+  if (block.isNew) return edit.text.trim().length > 0;
   if (edit.deleted) return true;
   // Si el bloque tiene fuente original detectada, solo se considera cambio de
   // tipografía cuando el usuario elige explícitamente una fuente estándar.
@@ -268,6 +342,9 @@ function sourceAlignedBox(
   scale: number,
 ): { top: number; paddingTop: number; minHeight: number } {
   const baseMin = Math.max(8, block.height * scale);
+  // Los cuadros nuevos se anclan por la esquina superior izquierda: al cambiar
+  // el tamaño de letra o el interlineado crecen hacia abajo.
+  if (block.isNew) return { top: block.y, paddingTop: 0, minHeight: baseMin };
   // La primera línea base se mantiene en su sitio aunque cambien el tamaño o el
   // interlineado: se usan las métricas de la fuente original o, si no, las de la
   // familia estándar (las mismas que emplea el extractor para situar el bloque).
@@ -303,9 +380,10 @@ interface BlockTextareaProps {
   onFocus: () => void;
   onBlur: () => void;
   onEscape: () => void;
+  placeholder?: string;
 }
 
-function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, onBlur, onEscape }: BlockTextareaProps) {
+function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, onBlur, onEscape, placeholder }: BlockTextareaProps) {
   const localRef = useRef<HTMLTextAreaElement | null>(null);
   const { top, paddingTop, minHeight } = sourceAlignedBox(block, edit, scale);
   const useSourceFont = edit.keepOriginalFont && Boolean(block.sourceFont);
@@ -333,7 +411,9 @@ function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, o
     edit.lineHeightFactor,
     scale,
     edit.coverColor,
+    edit.transparentBackground,
     edit.keepOriginalFont,
+    block.width,
   ]);
 
   const style: CSSProperties = {
@@ -354,7 +434,7 @@ function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, o
     textDecoration: textDecorationFor(edit),
     textAlign: edit.align,
     color: edit.color,
-    backgroundColor: edit.coverColor,
+    backgroundColor: edit.transparentBackground ? 'transparent' : edit.coverColor,
     caretColor: 'var(--blue)',
   };
 
@@ -372,7 +452,8 @@ function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, o
       spellCheck={false}
       autoCapitalize="off"
       autoCorrect="off"
-      aria-label={`Editar texto: ${snippet(block.text)}`}
+      placeholder={placeholder}
+      aria-label={block.isNew ? `Editar cuadro de texto nuevo${edit.text.trim() ? `: ${snippet(edit.text)}` : ''}` : `Editar texto: ${snippet(block.text)}`}
       onInput={(event) => {
         onTextChange(block.id, event.currentTarget.value);
         resize();
@@ -456,6 +537,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   const [extractError, setExtractError] = useState<string | null>(null);
   const [edits, setEdits] = useState<EditMap>({});
   const [images, setImages] = useState<InsertedImage[]>([]);
+  const [newBlocks, setNewBlocks] = useState<ExtractedTextBlock[]>([]);
   const [past, setPast] = useState<WorkspaceSnapshot[]>([]);
   const [future, setFuture] = useState<WorkspaceSnapshot[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -471,7 +553,8 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
   const editsRef = useRef<EditMap>({});
   const imagesRef = useRef<InsertedImage[]>([]);
-  const activeSnapshotRef = useRef<WorkspaceSnapshot>({ edits: {}, images: [] });
+  const newBlocksRef = useRef<ExtractedTextBlock[]>([]);
+  const activeSnapshotRef = useRef<WorkspaceSnapshot>({ edits: {}, images: [], newBlocks: [] });
   const pastRef = useRef<WorkspaceSnapshot[]>([]);
   const futureRef = useRef<WorkspaceSnapshot[]>([]);
   const selectedIdRef = useRef<string | null>(null);
@@ -490,6 +573,21 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     pageHeightPx: number;
   } | null>(null);
   const createdUrlsRef = useRef<Set<string>>(new Set());
+  const textDragRef = useRef<{
+    id: string;
+    mode: 'move' | 'width';
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    originWidth: number;
+    moved: boolean;
+    pageWidthPx: number;
+    pageHeightPx: number;
+    pageWidthPt: number;
+    pageHeightPt: number;
+  } | null>(null);
+  const suppressTextClickUntilRef = useRef(0);
 
   const updateHistory = useCallback((nextPast: WorkspaceSnapshot[], nextFuture: WorkspaceSnapshot[]) => {
     pastRef.current = nextPast;
@@ -518,16 +616,19 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     attemptedPages.current = new Set();
     editsRef.current = {};
     imagesRef.current = [];
-    activeSnapshotRef.current = { edits: {}, images: [] };
+    newBlocksRef.current = [];
+    activeSnapshotRef.current = { edits: {}, images: [], newBlocks: [] };
     pastRef.current = [];
     futureRef.current = [];
     imageGestureRef.current = null;
     imageDragRef.current = null;
+    textDragRef.current = null;
     for (const url of createdUrlsRef.current) URL.revokeObjectURL(url);
     createdUrlsRef.current.clear();
     setBlocksByPage({});
     setEdits({});
     setImages([]);
+    setNewBlocks([]);
     setPast([]);
     setFuture([]);
     setSelectedId(null);
@@ -598,10 +699,25 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     for (const blocks of Object.values(blocksByPage)) {
       for (const block of blocks) lookup[block.id] = block;
     }
+    for (const block of newBlocks) lookup[block.id] = block;
     return lookup;
-  }, [blocksByPage]);
+  }, [blocksByPage, newBlocks]);
   const blockByIdRef = useRef(blockById);
   blockByIdRef.current = blockById;
+
+  // Si deshacer/rehacer elimina el cuadro de texto seleccionado, se cierra el inspector.
+  useEffect(() => {
+    if (selectedId && !blockById[selectedId]) setSelectedId(null);
+  }, [blockById, selectedId]);
+
+  const pageWidthPt = pageSize.width || currentBlocks[0]?.pageWidth || 595.28;
+  const pageHeightPt = pageSize.height || currentBlocks[0]?.pageHeight || 841.89;
+  const pageScale = stageWidth > 0 && pageWidthPt > 0 ? stageWidth / pageWidthPt : 0;
+  // Bloques de la página: los extraídos del PDF más los cuadros de texto nuevos.
+  const pageBlocks = useMemo(
+    () => [...currentBlocks, ...newBlocks.filter((block) => block.pageIndex === pageIndex)],
+    [currentBlocks, newBlocks, pageIndex],
+  );
 
   const selectedBlock = selectedId ? (blockById[selectedId] ?? null) : null;
   const selectedEdit = selectedBlock ? (edits[selectedId!] ?? makeEdit(selectedBlock)) : null;
@@ -614,7 +730,8 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     [blockById, edits],
   );
   const modifiedCount = modifiedList.length;
-  const pageScale = currentBlocks.length > 0 ? stageWidth / currentBlocks[0]!.pageWidth : 0;
+  const editedExistingCount = modifiedList.filter((item) => !item.block.isNew).length;
+  const newTextCount = modifiedList.filter((item) => item.block.isNew && !item.edit.deleted).length;
 
   const selectedImage = selectedImageId ? (images.find((image) => image.id === selectedImageId) ?? null) : null;
   const pageImages = useMemo(() => images.filter((image) => image.pageIndex === pageIndex), [images, pageIndex]);
@@ -628,8 +745,6 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     selectedImage && selectedImage.layer === 'back' && selectedImage.pageIndex === pageIndex
       ? selectedImage
       : null;
-  const pageWidthPt = pageSize.width || currentBlocks[0]?.pageWidth || 595.28;
-  const pageHeightPt = pageSize.height || currentBlocks[0]?.pageHeight || 841.89;
 
   const commitPendingText = useCallback(() => {
     let working = editsRef.current;
@@ -637,7 +752,10 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     const cleaned: EditMap = {};
     for (const [id, edit] of Object.entries(working)) {
       const block = blockByIdRef.current[id];
-      if (block && !isModified(block, edit)) {
+      // Un cuadro nuevo vacío conserva sus ajustes de formato aunque aún no tenga texto;
+      // solo se descarta si sigue exactamente como recién creado.
+      const untouched = block ? (block.isNew ? sameEdit(edit, makeEdit(block)) : !isModified(block, edit)) : false;
+      if (untouched) {
         removedUntouched = true;
       } else {
         cleaned[id] = edit;
@@ -651,7 +769,11 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     if (!editsEqual(working, activeSnapshotRef.current.edits)) {
       const snapshot = cloneSnapshot(activeSnapshotRef.current);
       updateHistory([...pastRef.current.slice(-29), snapshot], []);
-      activeSnapshotRef.current = { edits: cloneEdits(working), images: cloneImages(imagesRef.current) };
+      activeSnapshotRef.current = {
+        edits: cloneEdits(working),
+        images: cloneImages(imagesRef.current),
+        newBlocks: cloneNewBlocks(newBlocksRef.current),
+      };
     }
   }, [updateHistory]);
 
@@ -663,6 +785,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     activeSnapshotRef.current = cloneSnapshot({
       edits: editsRef.current,
       images: imagesRef.current,
+      newBlocks: newBlocksRef.current,
     });
   }, []);
 
@@ -689,7 +812,11 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       }
       // Si había otro bloque seleccionado, perder el foco confirma su edición.
       if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
-      activeSnapshotRef.current = cloneSnapshot({ edits: editsRef.current, images: imagesRef.current });
+      activeSnapshotRef.current = cloneSnapshot({
+        edits: editsRef.current,
+        images: imagesRef.current,
+        newBlocks: newBlocksRef.current,
+      });
       setSelectedId(id);
       window.setTimeout(() => {
         document.getElementById(`text-edit-${id}`)?.scrollIntoView({ block: 'center', inline: 'nearest' });
@@ -719,7 +846,11 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   }, [selectedId, resetToken]);
 
   const snapshotNow = useCallback(
-    (): WorkspaceSnapshot => ({ edits: cloneEdits(editsRef.current), images: cloneImages(imagesRef.current) }),
+    (): WorkspaceSnapshot => ({
+      edits: cloneEdits(editsRef.current),
+      images: cloneImages(imagesRef.current),
+      newBlocks: cloneNewBlocks(newBlocksRef.current),
+    }),
     [],
   );
 
@@ -730,9 +861,16 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     [updateHistory],
   );
 
-  const setActiveFromRefs = useCallback((nextEdits: EditMap, nextImages: InsertedImage[]) => {
-    activeSnapshotRef.current = { edits: cloneEdits(nextEdits), images: cloneImages(nextImages) };
-  }, []);
+  const setActiveFromRefs = useCallback(
+    (nextEdits: EditMap, nextImages: InsertedImage[], nextNewBlocks: ExtractedTextBlock[] = newBlocksRef.current) => {
+      activeSnapshotRef.current = {
+        edits: cloneEdits(nextEdits),
+        images: cloneImages(nextImages),
+        newBlocks: cloneNewBlocks(nextNewBlocks),
+      };
+    },
+    [],
+  );
 
   const applyEdit = useCallback(
     (updater: (edit: EditState) => EditState) => {
@@ -747,7 +885,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       const next: EditMap = { ...current, [id]: updated };
       editsRef.current = next;
       setEdits(next);
-      setActiveFromRefs(next, imagesRef.current);
+      setActiveFromRefs(next, imagesRef.current, newBlocksRef.current);
       op.setError(null);
     },
     [op, pushPast, setActiveFromRefs],
@@ -763,7 +901,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       pushPast(activeSnapshotRef.current);
       imagesRef.current = next;
       setImages(next);
-      setActiveFromRefs(editsRef.current, next);
+      setActiveFromRefs(editsRef.current, next, newBlocksRef.current);
       op.setError(null);
     },
     [op, pushPast, setActiveFromRefs],
@@ -783,6 +921,129 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     setImages(next);
   }, []);
 
+  /* ------------------- Cuadros de texto nuevos ----------------------- */
+
+  /** Cambia la geometría de un cuadro nuevo sin registrar historial (arrastre en curso). */
+  const patchNewBlockLive = useCallback((id: string, patch: Partial<ExtractedTextBlock>) => {
+    const current = newBlocksRef.current;
+    let changed = false;
+    const next = current.map((block) => {
+      if (block.id !== id) return block;
+      changed = true;
+      return { ...block, ...patch };
+    });
+    if (!changed) return;
+    newBlocksRef.current = next;
+    setNewBlocks(next);
+  }, []);
+
+  /** Sustituye los cuadros nuevos (y opcionalmente las ediciones) como un paso de historial. */
+  const commitNewBlocks = useCallback(
+    (nextBlocks: ExtractedTextBlock[], nextEdits: EditMap = editsRef.current) => {
+      pushPast(activeSnapshotRef.current);
+      newBlocksRef.current = nextBlocks;
+      editsRef.current = nextEdits;
+      setNewBlocks(nextBlocks);
+      setEdits(nextEdits);
+      setActiveFromRefs(nextEdits, imagesRef.current, nextBlocks);
+      op.setError(null);
+    },
+    [op, pushPast, setActiveFromRefs],
+  );
+
+  const addNewTextBlock = () => {
+    if (op.busy) return;
+    if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+    setSelectedImageId(null);
+    setSelectedId(null);
+    const indexOnPage = newBlocksRef.current.filter((block) => block.pageIndex === pageIndex).length;
+    const block = makeNewTextBlock(pageIndex, pageWidthPt, pageHeightPt, indexOnPage);
+    commitNewBlocks([...newBlocksRef.current, block]);
+    setSelectedId(block.id);
+  };
+
+  const deleteNewTextBlock = (id: string) => {
+    if (!newBlocksRef.current.some((block) => block.id === id)) return;
+    const nextEdits = { ...editsRef.current };
+    delete nextEdits[id];
+    commitNewBlocks(
+      newBlocksRef.current.filter((block) => block.id !== id),
+      nextEdits,
+    );
+    setSelectedId((current) => (current === id ? null : current));
+  };
+
+  const startNewTextDrag = (event: ReactPointerEvent<HTMLElement>, block: ExtractedTextBlock, mode: 'move' | 'width') => {
+    if (op.busy || event.button !== 0) return;
+    event.stopPropagation();
+    if (mode === 'width') event.preventDefault();
+    if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+    const stage = stageRef.current;
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    textDragRef.current = {
+      id: block.id,
+      mode,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: block.x,
+      originY: block.y,
+      originWidth: block.width,
+      moved: false,
+      pageWidthPx: Math.max(1, rect.width),
+      pageHeightPx: Math.max(1, rect.height),
+      pageWidthPt,
+      pageHeightPt,
+    };
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Algunos navegadores no admiten captura; el arrastre sigue funcionando.
+    }
+  };
+
+  const onNewTextPointerMove = (event: ReactPointerEvent<HTMLElement>) => {
+    const drag = textDragRef.current;
+    if (!drag) return;
+    const dxPx = event.clientX - drag.startX;
+    const dyPx = event.clientY - drag.startY;
+    if (!drag.moved) {
+      // Un clic sin arrastre selecciona el cuadro para escribir; solo se mueve si supera el umbral.
+      // El tirador de ancho siempre arrastra (no distingue clic de arrastre).
+      if (drag.mode !== 'width' && Math.hypot(dxPx, dyPx) < 5) return;
+      drag.moved = true;
+      beginEditGesture();
+      if (selectedIdRef.current !== drag.id) setSelectedId(null);
+    }
+    const dxPt = (dxPx / drag.pageWidthPx) * drag.pageWidthPt;
+    const dyPt = (dyPx / drag.pageHeightPx) * drag.pageHeightPt;
+    if (drag.mode === 'move') {
+      patchNewBlockLive(drag.id, {
+        x: Math.round(clamp(drag.originX + dxPt, 0, Math.max(0, drag.pageWidthPt - drag.originWidth))),
+        y: Math.round(clamp(drag.originY + dyPt, 0, Math.max(0, drag.pageHeightPt - 28))),
+      });
+    } else {
+      patchNewBlockLive(drag.id, {
+        width: Math.round(clamp(drag.originWidth + dxPt, NEW_TEXT_MIN_WIDTH_PT, Math.max(NEW_TEXT_MIN_WIDTH_PT, drag.pageWidthPt - drag.originX))),
+      });
+    }
+  };
+
+  const onNewTextPointerUp = (event: ReactPointerEvent<HTMLElement>) => {
+    const drag = textDragRef.current;
+    if (!drag) return;
+    try {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    } catch {
+      // Sin captura activa.
+    }
+    textDragRef.current = null;
+    if (!drag.moved) return;
+    suppressTextClickUntilRef.current = performance.now() + 180;
+    commitEditGesture();
+    if (drag.mode === 'move' && selectedIdRef.current !== drag.id) selectBlock(drag.id);
+  };
+
   const beginImageGesture = useCallback(() => {
     if (!imageGestureRef.current) imageGestureRef.current = cloneSnapshot(snapshotNow());
   }, [snapshotNow]);
@@ -797,6 +1058,9 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     pushPast(base);
     activeSnapshotRef.current = now;
   }, [pushPast, snapshotNow]);
+
+  const beginEditGesture = beginImageGesture;
+  const commitEditGesture = commitImageGesture;
 
   const selectImage = useCallback(
     (id: string) => {
@@ -988,8 +1252,10 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     updateHistory(currentPast.slice(0, -1), [snapshotNow(), ...futureRef.current.slice(0, 29)]);
     editsRef.current = previous.edits;
     imagesRef.current = previous.images;
+    newBlocksRef.current = previous.newBlocks;
     setEdits(previous.edits);
     setImages(previous.images);
+    setNewBlocks(previous.newBlocks);
     activeSnapshotRef.current = cloneSnapshot(previous);
     setResetToken((value) => value + 1);
   }, [snapshotNow, updateHistory]);
@@ -1003,8 +1269,10 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     updateHistory([...pastRef.current.slice(-29), snapshotNow()], currentFuture.slice(1));
     editsRef.current = nextState.edits;
     imagesRef.current = nextState.images;
+    newBlocksRef.current = nextState.newBlocks;
     setEdits(nextState.edits);
     setImages(nextState.images);
+    setNewBlocks(nextState.newBlocks);
     activeSnapshotRef.current = cloneSnapshot(nextState);
     setResetToken((value) => value + 1);
   }, [snapshotNow, updateHistory]);
@@ -1027,7 +1295,14 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
         return;
       }
       const imageId = selectedImageIdRef.current;
-      if (!imageId) return;
+      if (!imageId) {
+        // Escape también cierra el cuadro de texto seleccionado si el foco no está escribiendo.
+        if (event.key === 'Escape' && selectedIdRef.current) {
+          event.preventDefault();
+          setSelectedId(null);
+        }
+        return;
+      }
       if (event.key === 'Delete' || event.key === 'Backspace') {
         event.preventDefault();
         deleteImage(imageId);
@@ -1071,12 +1346,20 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     delete next[id];
     editsRef.current = next;
     setEdits(next);
-    setActiveFromRefs(next, imagesRef.current);
+    setActiveFromRefs(next, imagesRef.current, newBlocksRef.current);
     setSelectedId(null);
     setResetToken((value) => value + 1);
   };
 
   const removeBlock = () => {
+    const id = selectedIdRef.current;
+    const block = id ? blockByIdRef.current[id] : null;
+    if (!block) return;
+    // Los cuadros nuevos se eliminan del todo; los textos originales se marcan como eliminados.
+    if (block.isNew) {
+      deleteNewTextBlock(block.id);
+      return;
+    }
     applyEdit((edit) => ({ ...edit, deleted: true }));
   };
 
@@ -1100,34 +1383,46 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
   const run = async () => {
     if (modifiedCount === 0 && images.length === 0) {
-      op.setError('Haz clic sobre un texto y modifícalo, o inserta una imagen, antes de aplicar.');
+      op.setError('Haz clic sobre un texto y modifícalo, añade un texto nuevo o inserta una imagen antes de aplicar.');
       return;
     }
-    const payloads: TextEditPayload[] = modifiedList.map(({ block, edit }) => ({
-      pageIndex: block.pageIndex,
-      text: edit.text,
-      fontSize: edit.fontSize,
-      family: edit.family,
-      bold: edit.bold,
-      italic: edit.italic,
-      underline: edit.underline,
-      strikethrough: edit.strikethrough,
-      align: edit.align,
-      color: edit.color,
-      coverColor: edit.coverColor,
-      deleted: edit.deleted,
-      keepOriginalFont: edit.keepOriginalFont,
-      systemFontFamily: edit.keepOriginalFont ? null : edit.systemFamily,
-      sourceFontResource: edit.keepOriginalFont && block.sourceFont ? block.sourceFont.resource : null,
-      x: block.x,
-      y: block.y,
-      // Pequeño margen para que las métricas del navegador y de pdf-lib no rompan
-      // una palabra que cabía justo en el ancho original.
-      width: block.width + 1.5,
-      height: block.height,
-      firstBaselineY: block.firstBaselineY,
-      lineHeightFactor: edit.lineHeightFactor,
-    }));
+    // Mismo orden que en la vista previa: primero los textos originales y al
+    // final los cuadros nuevos (que se dibujan encima de los anteriores).
+    const orderedModified = [...modifiedList].sort(
+      (a, b) => Number(Boolean(a.block.isNew)) - Number(Boolean(b.block.isNew)),
+    );
+    const payloads: TextEditPayload[] = orderedModified.map(({ block, edit }) => {
+      const isNew = Boolean(block.isNew);
+      return {
+        pageIndex: block.pageIndex,
+        text: edit.text,
+        fontSize: edit.fontSize,
+        family: edit.family,
+        bold: edit.bold,
+        italic: edit.italic,
+        underline: edit.underline,
+        strikethrough: edit.strikethrough,
+        align: edit.align,
+        color: edit.color,
+        coverColor: edit.coverColor,
+        deleted: isNew ? false : edit.deleted,
+        inserted: isNew || undefined,
+        transparentBackground: isNew ? edit.transparentBackground : undefined,
+        keepOriginalFont: isNew ? false : edit.keepOriginalFont,
+        systemFontFamily: isNew ? edit.systemFamily : edit.keepOriginalFont ? null : edit.systemFamily,
+        sourceFontResource: !isNew && edit.keepOriginalFont && block.sourceFont ? block.sourceFont.resource : null,
+        x: block.x,
+        y: block.y,
+        // Pequeño margen para que las métricas del navegador y de pdf-lib no rompan
+        // una palabra que cabía justo en el ancho original.
+        width: block.width + 1.5,
+        height: block.height,
+        // Los cuadros nuevos se anclan por arriba: la línea base se recalcula con
+        // el tamaño e interlineado actuales; los textos originales la conservan.
+        firstBaselineY: isNew ? block.y + baselineRatio(edit.family, edit.lineHeightFactor) * edit.fontSize : block.firstBaselineY,
+        lineHeightFactor: edit.lineHeightFactor,
+      };
+    });
 
     const backItems: ImageOverlayItem[] = images
       .filter((image) => image.layer === 'back')
@@ -1165,9 +1460,16 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       if (frontItems.length > 0) bytes = await addImageOverlays(bytes, frontItems);
       report(1, 1);
 
-      const onlyImages = payloads.length === 0 && images.length > 0;
-      const both = payloads.length > 0 && images.length > 0;
-      const suffix = onlyImages ? 'con-imagenes' : both ? 'texto-e-imagenes' : 'texto-editado';
+      const hasImages = images.length > 0;
+      const onlyImages = payloads.length === 0 && hasImages;
+      const onlyNewText = editedExistingCount === 0 && newTextCount > 0 && !hasImages;
+      const suffix = onlyImages
+        ? 'con-imagenes'
+        : onlyNewText
+          ? 'con-texto'
+          : hasImages
+            ? 'texto-e-imagenes'
+            : 'texto-editado';
       const outputName = buildOutputName(file.name, suffix, 'pdf');
       await replaceFile({ bytes, name: outputName, origin: 'tool', pageCount: file.pageCount });
 
@@ -1176,22 +1478,29 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       ].sort((a, b) => a - b);
       const firstPage = pages[0] ?? 1;
       const counts: string[] = [];
-      if (modifiedCount > 0) {
-        counts.push(`${modifiedCount} ${modifiedCount === 1 ? 'bloque de texto editado' : 'bloques de texto editados'}`);
+      if (editedExistingCount > 0) {
+        counts.push(`${editedExistingCount} ${editedExistingCount === 1 ? 'bloque de texto editado' : 'bloques de texto editados'}`);
+      }
+      if (newTextCount > 0) {
+        counts.push(`${newTextCount} ${newTextCount === 1 ? 'texto nuevo' : 'textos nuevos'}`);
       }
       if (images.length > 0) {
         counts.push(`${images.length} ${images.length === 1 ? 'imagen insertada' : 'imágenes insertadas'}`);
       }
       const stats: { label: string; value: string }[] = [];
-      if (modifiedCount > 0) stats.push({ label: 'Textos editados', value: String(modifiedCount) });
+      if (editedExistingCount > 0) stats.push({ label: 'Textos editados', value: String(editedExistingCount) });
+      if (newTextCount > 0) stats.push({ label: 'Textos nuevos', value: String(newTextCount) });
       if (images.length > 0) stats.push({ label: 'Imágenes insertadas', value: String(images.length) });
       stats.push({ label: 'Páginas', value: pages.join(', ') });
       stats.push({ label: 'Tamaño', value: formatBytes(bytes.byteLength) });
       const notes: string[] = [];
-      if (modifiedCount > 0) {
+      if (editedExistingCount > 0) {
         notes.push(
-          'Cada texto se redibuja en su posición original conservando su tipografía (o una equivalente métrica si el PDF no incluye todos los caracteres); el texto sustituido se elimina del PDF.',
+          'Cada texto editado se redibuja en su posición original conservando su tipografía (o una equivalente métrica si el PDF no incluye todos los caracteres); el texto sustituido se elimina del PDF.',
         );
+      }
+      if (newTextCount > 0) {
+        notes.push('Los textos nuevos se dibujan en la posición, tamaño y formato elegidos, por encima del contenido original de la página.');
       }
       if (images.length > 0) {
         notes.push('Las imágenes se incrustan en la página con su posición, tamaño, giro y opacidad, sin aplanar el resto del documento.');
@@ -1199,9 +1508,11 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       return {
         title: onlyImages
           ? 'Imágenes insertadas en el PDF'
-          : both
+          : hasImages
             ? 'Texto e imágenes aplicados al PDF'
-            : 'Texto actualizado en el PDF',
+            : onlyNewText
+              ? 'Texto añadido al PDF'
+              : 'Texto actualizado en el PDF',
         description: `${counts.join(' y ')} en ${pages.length} ${pages.length === 1 ? 'página' : 'páginas'}. El resto del documento no se ha modificado.`,
         files: [{ name: outputName, bytes, mime: 'application/pdf' }],
         zipName: `${fileBaseName(outputName)}.zip`,
@@ -1273,8 +1584,11 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     ...images.map((image) => image.pageIndex),
   ]).size;
   const changeParts: string[] = [];
-  if (modifiedCount > 0) {
-    changeParts.push(`${modifiedCount} ${modifiedCount === 1 ? 'texto modificado' : 'textos modificados'}`);
+  if (editedExistingCount > 0) {
+    changeParts.push(`${editedExistingCount} ${editedExistingCount === 1 ? 'texto modificado' : 'textos modificados'}`);
+  }
+  if (newTextCount > 0) {
+    changeParts.push(`${newTextCount} ${newTextCount === 1 ? 'texto nuevo' : 'textos nuevos'}`);
   }
   if (images.length > 0) {
     changeParts.push(`${images.length} ${images.length === 1 ? 'imagen insertada' : 'imágenes insertadas'}`);
@@ -1364,6 +1678,133 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     );
   };
 
+  /**
+   * Cuadro de texto nuevo: seleccionado se escribe directamente sobre la página
+   * (con tirador para mover y para cambiar el ancho); sin seleccionar se ve como
+   * vista previa y se arrastra o se hace clic para editar.
+   */
+  const renderNewTextBlock = (block: ExtractedTextBlock) => {
+    const edit = edits[block.id] ?? makeEdit(block);
+    const selected = selectedId === block.id;
+    const widthPx = Math.max(24, block.width * pageScale);
+    const left = block.x * pageScale;
+    const top = block.y * pageScale;
+
+    if (selected) {
+      return (
+        <Fragment key={block.id}>
+          <BlockTextarea
+            key={`${block.id}-${resetToken}`}
+            block={block}
+            edit={edit}
+            scale={pageScale}
+            assignRef={(element) => {
+              textareaRef.current = element;
+            }}
+            onTextChange={handleTextChange}
+            onFocus={handleFocus}
+            onBlur={handleBlur}
+            onEscape={() => setSelectedId(null)}
+            placeholder="Escribe aquí…"
+          />
+          <div
+            className={`new-text-frame ${top < 32 ? 'is-tight-top' : ''}`}
+            style={{ left: `${left}px`, top: `${top}px`, width: `${widthPx}px` }}
+          >
+            <button
+              type="button"
+              className="new-text-move"
+              tabIndex={-1}
+              aria-label="Arrastrar para mover el cuadro de texto"
+              title="Arrastra para mover el cuadro"
+              onPointerDown={(event) => startNewTextDrag(event, block, 'move')}
+              onPointerMove={onNewTextPointerMove}
+              onPointerUp={onNewTextPointerUp}
+              onPointerCancel={onNewTextPointerUp}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <GripVertical size={14} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="new-text-width"
+              tabIndex={-1}
+              aria-label="Arrastrar para cambiar el ancho del cuadro de texto"
+              title="Arrastra para cambiar el ancho"
+              onPointerDown={(event) => startNewTextDrag(event, block, 'width')}
+              onPointerMove={onNewTextPointerMove}
+              onPointerUp={onNewTextPointerUp}
+              onPointerCancel={onNewTextPointerUp}
+              onClick={(event) => event.stopPropagation()}
+            />
+          </div>
+        </Fragment>
+      );
+    }
+
+    if (edit.text.trim().length === 0) {
+      return (
+        <button
+          key={block.id}
+          type="button"
+          className="text-block-new-empty"
+          style={{ left: `${left}px`, top: `${top}px`, width: `${widthPx}px` }}
+          onPointerDown={(event) => startNewTextDrag(event, block, 'move')}
+          onPointerMove={onNewTextPointerMove}
+          onPointerUp={onNewTextPointerUp}
+          onPointerCancel={onNewTextPointerUp}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (performance.now() < suppressTextClickUntilRef.current) return;
+            selectBlock(block.id);
+          }}
+          aria-label="Cuadro de texto nuevo vacío. Haz clic para escribir o arrastra para moverlo."
+          title="Cuadro de texto vacío · clic para escribir"
+        >
+          Escribe aquí…
+        </button>
+      );
+    }
+
+    return (
+      <button
+        key={block.id}
+        type="button"
+        className="text-block-preview new-text-preview"
+        style={{
+          left: `${left}px`,
+          top: `${top}px`,
+          width: `${Math.max(12, block.width * pageScale + 2)}px`,
+          minHeight: `${Math.max(8, block.height * pageScale)}px`,
+          fontSize: `${edit.fontSize * pageScale}px`,
+          lineHeight: edit.lineHeightFactor,
+          fontFamily: edit.systemFamily
+            ? cssFontStackForFamily(edit.systemFamily, edit.family)
+            : cssFontFamily(edit.family),
+          fontWeight: edit.bold ? 700 : 400,
+          fontStyle: edit.italic ? 'italic' : 'normal',
+          textDecoration: textDecorationFor(edit),
+          textAlign: edit.align,
+          color: edit.color,
+          backgroundColor: edit.transparentBackground ? 'transparent' : edit.coverColor,
+        }}
+        onPointerDown={(event) => startNewTextDrag(event, block, 'move')}
+        onPointerMove={onNewTextPointerMove}
+        onPointerUp={onNewTextPointerUp}
+        onPointerCancel={onNewTextPointerUp}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (performance.now() < suppressTextClickUntilRef.current) return;
+          selectBlock(block.id);
+        }}
+        aria-label={`Editar texto: ${snippet(edit.text)}`}
+        title="Haz clic para editar o arrastra para mover"
+      >
+        {edit.text}
+      </button>
+    );
+  };
+
   return (
     <div className="tool-page">
       <ToolHeader {...EDIT_META} />
@@ -1384,6 +1825,16 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
             </div>
 
             <div className="text-toolbar-tools">
+              <button
+                type="button"
+                className="insert-text-btn"
+                onClick={addNewTextBlock}
+                disabled={op.busy || loadingPage}
+                title="Añadir un cuadro de texto nuevo en esta página"
+              >
+                <Type size={16} aria-hidden="true" />
+                <span>Añadir texto</span>
+              </button>
               <button
                 type="button"
                 className="insert-image-btn"
@@ -1433,10 +1884,10 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
               style={{ maxWidth: `${stageMaxWidth}px` }}
               onClick={(event) => {
                 const target = event.target as HTMLElement | null;
-                if (target?.closest('.text-block-editor, .text-block-preview, .text-hit, .text-block-deleted, .image-object')) return;
+                if (target?.closest('.text-block-editor, .text-block-preview, .text-hit, .text-block-deleted, .image-object, .new-text-frame')) return;
                 clearSelection();
               }}
-              aria-label={`Página ${pageIndex + 1} del documento. Haz clic en un texto para editarlo o inserta una imagen.`}
+              aria-label={`Página ${pageIndex + 1} del documento. Haz clic en un texto para editarlo, añade texto o inserta una imagen.`}
             >
               <PdfPageCanvas
                 doc={pdfState.doc}
@@ -1453,7 +1904,8 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
               {pageScale > 0 ? (
                 <div className="text-blocks-layer">
-                  {currentBlocks.map((block) => {
+                  {pageBlocks.map((block) => {
+                    if (block.isNew) return renderNewTextBlock(block);
                     const edit = edits[block.id];
                     const selected = selectedId === block.id;
                     const boxStyle: CSSProperties = {
@@ -1555,7 +2007,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                             textDecoration: textDecorationFor(edit),
                             textAlign: edit.align,
                             color: edit.color,
-                            backgroundColor: edit.coverColor,
+                            backgroundColor: edit.transparentBackground ? 'transparent' : edit.coverColor,
                           }}
                           onClick={() => selectBlock(block.id)}
                           aria-label={`Editar texto: ${snippet(edit.text)}`}
@@ -1617,11 +2069,11 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
           {!loadingPage && !extractError && (blocksByPage[pageIndex]?.length ?? 0) === 0 ? (
             <p className="stage-empty-hint">
-              No se ha encontrado texto editable en esta página. Puede ser una imagen escaneada o texto girado; también puedes añadir texto nuevo con la herramienta <strong>Añadir texto</strong>.
+              No se ha encontrado texto editable en esta página. Puede ser una imagen escaneada o texto girado; puedes añadir texto nuevo con <strong>Añadir texto</strong>.
             </p>
           ) : (
             <p className="stage-empty-hint">
-              <strong>Haz clic sobre cualquier texto</strong> para reescribirlo directamente en la página. Selecciona el texto y usa la barra de formato de la derecha. También puedes <strong>insertar imágenes</strong> y colocarlas arrastrándolas. Pulsa <kbd>Esc</kbd> o fuera del texto para terminar ese bloque.
+              <strong>Haz clic sobre cualquier texto</strong> para reescribirlo directamente en la página y usa las herramientas de la derecha. También puedes <strong>añadir textos nuevos</strong> e <strong>insertar imágenes</strong> y arrastrarlos por la página. Pulsa <kbd>Esc</kbd> o fuera del texto para terminar ese bloque.
             </p>
           )}
 
@@ -1695,8 +2147,14 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
               <>
                 {hasSelection && selectedEdit ? (
                   <div className="text-format-target" title={selectedEdit.text}>
-                    <span>Texto seleccionado</span>
-                    <strong>{selectedEdit.text.trim() ? `«${snippet(selectedEdit.text, 68)}»` : 'Sin texto'}</strong>
+                    <span>{selectedBlock?.isNew ? 'Cuadro de texto nuevo' : 'Texto seleccionado'}</span>
+                    <strong>
+                      {selectedEdit.text.trim()
+                        ? `«${snippet(selectedEdit.text, 68)}»`
+                        : selectedBlock?.isNew
+                          ? 'Escribe en la página para añadir contenido'
+                          : 'Sin texto'}
+                    </strong>
                   </div>
                 ) : (
                   <div className="text-format-idle" role="status">
@@ -1705,7 +2163,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                     </span>
                     <div>
                       <strong>Haz clic en un texto de la página</strong>
-                      <span>Escríbelo de nuevo y dale formato como en Word. Pulsa <kbd>Esc</kbd> para terminar.</span>
+                      <span>Escríbelo de nuevo y dale formato como en Word, o crea un cuadro nuevo con «Añadir texto».</span>
                     </div>
                   </div>
                 )}
@@ -1877,19 +2335,39 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
                 <div className="field">
                   <span className="field-label">
-                    <span>Fondo que tapa el texto original</span>
+                    <span>{selectedBlock?.isNew ? 'Fondo del cuadro' : 'Fondo que tapa el texto original'}</span>
                     <PaintBucket size={14} aria-hidden="true" />
                   </span>
-                  <div className="swatches" role="group" aria-label="Color de fondo">
+                  <div className="swatches" role="group" aria-label={selectedBlock?.isNew ? 'Fondo del cuadro de texto' : 'Color de fondo'}>
+                    {selectedBlock?.isNew ? (
+                      <button
+                        type="button"
+                        className={`chip-btn ${selectedEdit?.transparentBackground ? 'is-active' : ''}`}
+                        onClick={() => applyEdit((edit) => ({ ...edit, transparentBackground: true }))}
+                        aria-pressed={selectedEdit?.transparentBackground ?? false}
+                        title="Sin fondo: deja ver lo que haya debajo"
+                        disabled={toolsDisabled}
+                      >
+                        Sin fondo
+                      </button>
+                    ) : null}
                     {COVER_SWATCHES.map((swatch) => {
-                      const selected = selectedEdit?.coverColor.toUpperCase() === swatch.hex;
+                      const selected =
+                        selectedEdit?.coverColor.toUpperCase() === swatch.hex &&
+                        !(selectedBlock?.isNew && selectedEdit?.transparentBackground);
                       return (
                         <button
                           key={swatch.hex}
                           type="button"
                           className={`swatch ${selected ? 'is-selected' : ''}`}
                           style={{ backgroundColor: swatch.hex }}
-                          onClick={() => applyEdit((edit) => ({ ...edit, coverColor: swatch.hex }))}
+                          onClick={() =>
+                            applyEdit((edit) => ({
+                              ...edit,
+                              coverColor: swatch.hex,
+                              transparentBackground: false,
+                            }))
+                          }
                           aria-label={`Fondo ${swatch.name}`}
                           aria-pressed={selected}
                           title={`Fondo ${swatch.name}`}
@@ -1902,25 +2380,35 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                       className="swatch-color"
                       value={selectedEdit?.coverColor ?? '#FFFFFF'}
                       disabled={toolsDisabled}
-                      onChange={(event) => applyEdit((edit) => ({ ...edit, coverColor: event.target.value.toUpperCase() }))}
+                      onChange={(event) =>
+                        applyEdit((edit) => ({
+                          ...edit,
+                          coverColor: event.target.value.toUpperCase(),
+                          transparentBackground: false,
+                        }))
+                      }
                       aria-label="Color de fondo personalizado"
                     />
-                    <button
-                      type="button"
-                      className="chip-btn"
-                      onClick={() => applyEdit((edit) => ({ ...edit, coverColor: selectedBlock ? selectedBlock.coverColor.toUpperCase() : edit.coverColor }))}
-                      title="Volver al fondo detectado automáticamente"
-                      disabled={toolsDisabled}
-                    >
-                      Detectado
-                    </button>
+                    {!selectedBlock?.isNew ? (
+                      <button
+                        type="button"
+                        className="chip-btn"
+                        onClick={() => applyEdit((edit) => ({ ...edit, coverColor: selectedBlock ? selectedBlock.coverColor.toUpperCase() : edit.coverColor }))}
+                        title="Volver al fondo detectado automáticamente"
+                        disabled={toolsDisabled}
+                      >
+                        Detectado
+                      </button>
+                    ) : null}
                   </div>
-                  {selectedBlock ? (
+                  {selectedBlock?.isNew ? (
+                    <p className="field-hint">Sin fondo deja ver lo que haya debajo; con fondo se pinta un rectángulo del color elegido.</p>
+                  ) : selectedBlock ? (
                     <p className="field-hint">Se detectó automáticamente ({selectedBlock.coverColor}). Cámbialo si el texto está sobre una imagen o degradado.</p>
                   ) : null}
                 </div>
 
-                {selectedBlock && selectedEdit && !selectedBlock.sourceFont &&
+                {selectedBlock && selectedEdit && !selectedBlock.isNew && !selectedBlock.sourceFont &&
                 !selectedEdit.systemFamily &&
                 (selectedBlock.family !== selectedEdit.family || selectedBlock.bold !== selectedEdit.bold || selectedBlock.italic !== selectedEdit.italic) ? (
                   <p className="field-hint">La fuente original se sustituirá por la fuente estándar PDF seleccionada; las métricas pueden variar ligeramente.</p>
@@ -1973,18 +2461,23 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
           <details className="panel text-blocks-card" open>
             <summary>
-              <span>Textos de esta página ({loadingPage ? '…' : currentBlocks.length})</span>
+              <span>Textos de esta página ({loadingPage ? '…' : pageBlocks.length})</span>
               <ChevronRight size={16} aria-hidden="true" />
             </summary>
             <div className="text-blocks-list">
-              {loadingPage ? (
+              {loadingPage && pageBlocks.length === 0 ? (
                 <span className="field-hint">Analizando la página…</span>
-              ) : currentBlocks.length === 0 ? (
+              ) : pageBlocks.length === 0 ? (
                 <span className="field-hint">No hay texto editable en esta página.</span>
               ) : (
-                currentBlocks.map((block) => {
+                pageBlocks.map((block) => {
                   const edit = edits[block.id];
                   const modified = isModified(block, edit);
+                  const copy = block.isNew
+                    ? edit?.text.trim()
+                      ? snippet(edit.text, 52)
+                      : 'Cuadro de texto nuevo (vacío)'
+                    : snippet(edit?.deleted ? '(eliminado) ' + block.text : (edit?.text ?? block.text), 52);
                   return (
                     <button
                       key={block.id}
@@ -1992,9 +2485,9 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                       className={`text-block-item ${selectedId === block.id ? 'is-selected' : ''} ${modified ? 'is-modified' : ''}`}
                       onClick={() => selectBlock(block.id)}
                     >
-                      <span className="text-block-item-copy">{snippet(edit?.deleted ? '(eliminado) ' + block.text : (edit?.text ?? block.text), 52)}</span>
+                      <span className="text-block-item-copy">{copy}</span>
                       <span className="text-block-item-meta">
-                        {block.fontSize} pt
+                        {block.isNew ? 'Nuevo' : `${block.fontSize} pt`}
                         {modified ? <i aria-label="Modificado" /> : null}
                       </span>
                     </button>

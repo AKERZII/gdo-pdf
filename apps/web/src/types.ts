@@ -21,7 +21,6 @@ export type ToolId =
   | 'watermark'
   | 'edit-text'
   | 'page-numbers'
-  | 'add-text'
   | 'metadata'
   | 'sign'
   | 'pdf-to-images'

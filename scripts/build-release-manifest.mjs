@@ -60,7 +60,7 @@ const notes = typeof flags.notes === 'string'
   ? flags.notes.split('|').map((line) => line.trim()).filter(Boolean)
   : [
       `GDO PDF ${version} para escritorio (Windows x64).`,
-      'Incluye las 15 herramientas y la edición de texto con fuentes originales.',
+      'Incluye las 14 herramientas: edición de texto con fuentes originales y cuadros nuevos, imágenes insertadas y el resto de utilidades PDF.',
       'Para actualizar, descarga el instalador y ejecútalo sobre la versión anterior.',
     ];
 

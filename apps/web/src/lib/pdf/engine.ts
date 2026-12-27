@@ -656,52 +656,6 @@ export async function addPageNumbers(bytes: Uint8Array, options: PageNumberOptio
 }
 
 /* ------------------------------------------------------------------ */
-/* Texto libre sobre páginas                                           */
-/* ------------------------------------------------------------------ */
-
-export interface TextOverlayItem {
-  pageIndex: number;
-  /** Coordenadas normalizadas (0-1) desde la esquina superior izquierda visual. */
-  x: number;
-  y: number;
-  text: string;
-  fontSize: number;
-  color: string;
-  family: FontFamily;
-}
-
-export async function addTextOverlays(bytes: Uint8Array, items: TextOverlayItem[]): Promise<Uint8Array> {
-  const usable = items.filter((item) => item.text.trim().length > 0);
-  if (usable.length === 0) throw new Error('Añade al menos un texto con contenido antes de aplicar.');
-  const doc = await loadPdfDocument(bytes);
-  const pages = doc.getPages();
-  const fonts = new Map<FontFamily, PDFFont>();
-  for (const item of usable) {
-    const page = pages[item.pageIndex];
-    if (!page) continue;
-    let font = fonts.get(item.family);
-    if (!font) {
-      font = await doc.embedFont(standardFontKey(item.family, false));
-      fonts.set(item.family, font);
-    }
-    const { width: vw, height: vh } = visualGeometry(page);
-    const color = hexToRgb(item.color);
-    const size = Math.max(6, Math.min(200, item.fontSize));
-    const lines = sanitizeTextForFont(item.text, font).split('\n');
-    lines.forEach((line, index) => {
-      if (!line) return;
-      drawVisualText(page, font, line, {
-        vx: item.x * vw,
-        vyTop: item.y * vh + size * 0.84 + index * size * 1.24,
-        size,
-        color,
-      });
-    });
-  }
-  return saveStamped(doc);
-}
-
-/* ------------------------------------------------------------------ */
 /* Firma con imagen                                                    */
 /* ------------------------------------------------------------------ */
 
@@ -862,6 +816,10 @@ export interface TextEditPayload {
   color: string;
   coverColor: string;
   deleted?: boolean;
+  /** Texto nuevo (no existía en el PDF): no se quita texto original en su región. */
+  inserted?: boolean;
+  /** Si es true, no se pinta rectángulo de fondo detrás del texto. */
+  transparentBackground?: boolean;
   /** Si es true se intenta conservar la fuente original del PDF (incrustada o equivalente). */
   keepOriginalFont?: boolean;
   /** Fuente elegida de Word/Windows (p. ej. "Arial", "Georgia"); null si se usa la original o una estándar. */
@@ -1079,6 +1037,8 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
   // de que pdf-lib empiece a añadir content streams con el texto nuevo.
   const editsByPage = new Map<number, TextEditPayload[]>();
   for (const edit of edits) {
+    // Los textos nuevos no sustituyen a nada: no se toca el contenido original.
+    if (edit.inserted) continue;
     const list = editsByPage.get(edit.pageIndex) ?? [];
     list.push(edit);
     editsByPage.set(edit.pageIndex, list);
@@ -1124,7 +1084,7 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
   ): Promise<{ font: PDFFont; layoutFamily: FontFamily }> => {
     const bold = edit.bold;
     const italic = edit.italic;
-    if (edit.keepOriginalFont !== true) {
+    if (edit.inserted === true || edit.keepOriginalFont !== true) {
       if (edit.systemFontFamily) {
         const chosen = await resolveChosenSystemFont(edit.systemFontFamily, bold, italic, edit.text);
         if (chosen) return { font: chosen, layoutFamily: edit.family };
@@ -1243,13 +1203,16 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
       right = Math.max(right, edit.x + edit.width + pad);
 
       // Tapar el texto original (y cualquier resto que sobresalga por abajo).
-      const coverRect = {
-        x: left / geometry.width,
-        y: top / geometry.height,
-        width: (right - left) / geometry.width,
-        height: (bottom - top) / geometry.height,
-      };
-      drawVisualRect(page, coverRect, hexToRgb(edit.coverColor));
+      // Los cuadros nuevos sin fondo no pintan nada detrás del texto.
+      if (edit.transparentBackground !== true) {
+        const coverRect = {
+          x: left / geometry.width,
+          y: top / geometry.height,
+          width: (right - left) / geometry.width,
+          height: (bottom - top) / geometry.height,
+        };
+        drawVisualRect(page, coverRect, hexToRgb(edit.coverColor));
+      }
 
       const color = hexToRgb(edit.color);
       const thickness = Math.max(0.6, safeSize * 0.055);

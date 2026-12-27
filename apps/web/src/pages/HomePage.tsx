@@ -260,7 +260,7 @@ export function HomePage() {
 
           <ul className="hero-facts" aria-label="Características principales">
             <li>
-              <strong>15</strong>
+              <strong>{TOOLS.length}</strong>
               <span>herramientas PDF</span>
             </li>
             <li>
