@@ -72,7 +72,7 @@ export function Sidebar({ open, onClose }: SidebarProps) {
             {/* El editor de texto es el atractivo principal de la aplicación. */}
             <button
               type="button"
-              className={`side-link side-link-edit-text ${location.pathname === '/herramientas/edit-text' ? 'is-active' : ''}`}
+              className={`side-link ${location.pathname === '/herramientas/edit-text' ? 'is-active' : ''}`}
               onClick={() => go('/herramientas/edit-text')}
               aria-current={location.pathname === '/herramientas/edit-text' ? 'page' : undefined}
             >
