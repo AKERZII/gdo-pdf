@@ -61,7 +61,7 @@ import {
 import { listWordFonts, type WordFontFamily } from '../lib/pdf/systemFonts';
 import { FontPicker } from './FontPicker';
 import { ImageInspectorCard } from './ImageInspectorCard';
-import { caretIndexFromPoint, computeFlowShifts } from './textFlow';
+import { buildFlowRegions, caretIndexFromPoint, caretLocationFromPoint, computeFlowShifts, type FlowRegion, type FlowRegionsResult } from './textFlow';
 import {
   IMAGE_ACCEPT,
   clamp,
@@ -121,6 +121,10 @@ interface EditState {
 
 type EditMap = Record<string, EditState>;
 type PageBlocks = Record<number, ExtractedTextBlock[]>;
+
+type RenderItem =
+  | { kind: 'block'; block: ExtractedTextBlock }
+  | { kind: 'region'; region: FlowRegion; block: ExtractedTextBlock };
 
 /** Estado que guarda el historial (deshacer/rehacer): textos + imágenes + cuadros nuevos. */
 interface WorkspaceSnapshot {
@@ -315,6 +319,25 @@ function isModified(block: ExtractedTextBlock, edit: EditState | undefined): boo
   if (!edit) return false;
   // Un cuadro de texto nuevo solo cuenta como cambio cuando tiene contenido.
   if (block.isNew) return edit.text.trim().length > 0;
+  // Región de flujo (varios párrafos unificados): cambia si se elimina, o si cambia el texto o su formato.
+  if (block.isRegion) {
+    if (edit.deleted) return true;
+    return (
+      edit.text !== block.text ||
+      edit.fontSize !== block.fontSize ||
+      edit.family !== block.family ||
+      edit.bold !== block.bold ||
+      edit.italic !== block.italic ||
+      edit.underline ||
+      edit.strikethrough ||
+      edit.align !== block.align ||
+      Math.abs(edit.lineHeightFactor - block.lineHeightFactor) > 0.005 ||
+      edit.color.toUpperCase() !== block.color.toUpperCase() ||
+      edit.coverColor.toUpperCase() !== block.coverColor.toUpperCase() ||
+      !edit.keepOriginalFont ||
+      edit.systemFamily !== null
+    );
+  }
   if (edit.deleted) return true;
   // Si el bloque tiene fuente original detectada, solo se considera cambio de
   // tipografía cuando el usuario elige explícitamente una fuente estándar.
@@ -344,9 +367,9 @@ function sourceAlignedBox(
   scale: number,
 ): { top: number; paddingTop: number; minHeight: number } {
   const baseMin = Math.max(8, block.height * scale);
-  // Los cuadros nuevos se anclan por la esquina superior izquierda: al cambiar
-  // el tamaño de letra o el interlineado crecen hacia abajo.
-  if (block.isNew) return { top: block.y, paddingTop: 0, minHeight: baseMin };
+  // Los cuadros nuevos y las regiones de flujo se anclan por la esquina superior
+  // izquierda: al cambiar el tamaño de letra o el interlineado crecen hacia abajo.
+  if (block.isNew || block.isRegion) return { top: block.y, paddingTop: 0, minHeight: baseMin };
   // La primera línea base se mantiene en su sitio aunque cambien el tamaño o el
   // interlineado: se usan las métricas de la fuente original o, si no, las de la
   // familia estándar (las mismas que emplea el extractor para situar el bloque).
@@ -719,50 +742,119 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
   const currentBlocks = blocksByPage[pageIndex] ?? [];
 
-  // Flujo tipo Word: si un párrafo crece o se acorta, los párrafos siguientes de
-  // su misma columna se desplazan lo necesario (títulos superiores, pies e
-  // imágenes se quedan donde estaban).
-  const flowShiftsByPage = useMemo(() => {
-    const result = new Map<number, Map<string, number>>();
+  // Regiones de flujo: párrafos consecutivos con el mismo estilo que se editan
+  // como un solo texto continuo, como en Word.
+  const flowRegionsByPage = useMemo(() => {
+    const result = new Map<number, FlowRegionsResult>();
     for (const [key, blocks] of Object.entries(blocksByPage)) {
-      if (blocks.length === 0) continue;
-      if ((pageRotations[Number(key)] ?? 0) !== 0) continue;
-      const shifts = computeFlowShifts<EditState>(blocks, edits, blocks[0]!.pageHeight, isModified);
-      if (shifts.size > 0) result.set(Number(key), shifts);
+      if (blocks.length > 0) result.set(Number(key), buildFlowRegions(blocks));
     }
     return result;
-  }, [blocksByPage, edits, pageRotations]);
+  }, [blocksByPage]);
+  const regionByBlockId = useMemo(() => {
+    const map = new Map<string, FlowRegion>();
+    for (const result of flowRegionsByPage.values()) {
+      for (const [blockId, region] of result.byBlockId) map.set(blockId, region);
+    }
+    return map;
+  }, [flowRegionsByPage]);
+  const regionById = useMemo(() => {
+    const map = new Map<string, FlowRegion>();
+    for (const result of flowRegionsByPage.values()) {
+      for (const [id, region] of result.byId) map.set(id, region);
+    }
+    return map;
+  }, [flowRegionsByPage]);
+  const regionByBlockIdRef = useRef(regionByBlockId);
+  regionByBlockIdRef.current = regionByBlockId;
 
-  // Bloques extraídos con su posición ya desplazada por el flujo (para la vista
-  // previa y para las coordenadas que se envían al PDF).
+  // Unidades de flujo por página: cada región sustituye a sus bloques miembros.
+  const flowUnitsByPage = useMemo(() => {
+    const result = new Map<number, ExtractedTextBlock[]>();
+    for (const [key, blocks] of Object.entries(blocksByPage)) {
+      if (blocks.length === 0) continue;
+      const page = Number(key);
+      const regionsResult = flowRegionsByPage.get(page);
+      const units: ExtractedTextBlock[] = [];
+      const seenRegions = new Set<string>();
+      for (const block of blocks) {
+        const region = regionsResult?.byBlockId.get(block.id);
+        if (region) {
+          if (seenRegions.has(region.id)) continue;
+          seenRegions.add(region.id);
+          // El alto de la unidad cubre la extensión original de la región para
+          // decidir qué párrafos de debajo son de su misma columna.
+          units.push({ ...region.block, height: Math.max(region.block.height, region.originalBottom - region.block.y) });
+        } else {
+          units.push(block);
+        }
+      }
+      result.set(page, units);
+    }
+    return result;
+  }, [blocksByPage, flowRegionsByPage]);
+
+  // Flujo tipo Word: si un texto crece o se acorta, las unidades siguientes de su
+  // misma columna se desplazan lo necesario (títulos superiores, pies e imágenes
+  // se quedan donde estaban). No se aplica en páginas giradas.
+  const flowShiftsByPage = useMemo(() => {
+    const result = new Map<number, Map<string, number>>();
+    for (const [key, units] of flowUnitsByPage) {
+      const page = Number(key);
+      if ((pageRotations[page] ?? 0) !== 0 || units.length === 0) continue;
+      const shifts = computeFlowShifts<EditState>(units, edits, units[0]!.pageHeight, isModified);
+      if (shifts.size > 0) result.set(page, shifts);
+    }
+    return result;
+  }, [flowUnitsByPage, edits, pageRotations]);
+
+  // Bloques originales con la posición ya desplazada por el flujo.
   const effectiveBlocksByPage = useMemo(() => {
     const result: Record<number, ExtractedTextBlock[]> = {};
     for (const [key, blocks] of Object.entries(blocksByPage)) {
-      const pageShifts = flowShiftsByPage.get(Number(key));
-      result[Number(key)] = pageShifts && pageShifts.size > 0
-        ? blocks.map((block) => {
-            const shift = pageShifts.get(block.id) ?? 0;
-            if (!shift) return block;
-            return {
-              ...block,
-              y: block.y + shift,
-              firstBaselineY: block.firstBaselineY + shift,
-              lines: block.lines.map((line) => ({ ...line, baselineY: line.baselineY + shift })),
-            };
-          })
-        : blocks;
+      const page = Number(key);
+      const pageShifts = flowShiftsByPage.get(page);
+      result[page] = blocks.map((block) => {
+        const region = regionByBlockId.get(block.id);
+        const shift = pageShifts?.get(region ? region.id : block.id) ?? 0;
+        if (!shift) return block;
+        return {
+          ...block,
+          y: block.y + shift,
+          firstBaselineY: block.firstBaselineY + shift,
+          lines: block.lines.map((line) => ({ ...line, baselineY: line.baselineY + shift })),
+        };
+      });
     }
     return result;
-  }, [blocksByPage, flowShiftsByPage]);
+  }, [blocksByPage, flowShiftsByPage, regionByBlockId]);
+
+  // Bloques sintéticos de cada región con su posición efectiva.
+  const effectiveRegionsByPage = useMemo(() => {
+    const result = new Map<number, Map<string, ExtractedTextBlock>>();
+    for (const [key, regionsResult] of flowRegionsByPage) {
+      const page = Number(key);
+      const map = new Map<string, ExtractedTextBlock>();
+      for (const region of regionsResult.regions) {
+        const shift = flowShiftsByPage.get(page)?.get(region.id) ?? 0;
+        map.set(region.id, shift ? { ...region.block, y: region.block.y + shift, firstBaselineY: region.block.firstBaselineY + shift } : region.block);
+      }
+      result.set(page, map);
+    }
+    return result;
+  }, [flowRegionsByPage, flowShiftsByPage]);
 
   const blockById = useMemo(() => {
     const lookup: Record<string, ExtractedTextBlock> = {};
     for (const blocks of Object.values(effectiveBlocksByPage)) {
       for (const block of blocks) lookup[block.id] = block;
     }
+    for (const map of effectiveRegionsByPage.values()) {
+      for (const [id, block] of map) lookup[id] = block;
+    }
     for (const block of newBlocks) lookup[block.id] = block;
     return lookup;
-  }, [effectiveBlocksByPage, newBlocks]);
+  }, [effectiveBlocksByPage, effectiveRegionsByPage, newBlocks]);
   const blockByIdRef = useRef(blockById);
   blockByIdRef.current = blockById;
 
@@ -774,11 +866,69 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   const pageWidthPt = pageSize.width || currentBlocks[0]?.pageWidth || 595.28;
   const pageHeightPt = pageSize.height || currentBlocks[0]?.pageHeight || 841.89;
   const pageScale = stageWidth > 0 && pageWidthPt > 0 ? stageWidth / pageWidthPt : 0;
-  // Bloques de la página: extraídos (con el desplazamiento del flujo) + cuadros nuevos.
+  // Lista de bloques originales (desplazados) + cuadros nuevos.
   const pageBlocks = useMemo(
     () => [...(effectiveBlocksByPage[pageIndex] ?? []), ...newBlocks.filter((block) => block.pageIndex === pageIndex)],
     [effectiveBlocksByPage, newBlocks, pageIndex],
   );
+
+  // Lista del panel derecho: cada región de flujo aparece como un solo texto
+  // (sus párrafos unificados) en lugar de repetirse bloque a bloque.
+  const pageListItems = useMemo(() => {
+    const regionsResult = flowRegionsByPage.get(pageIndex);
+    const effectiveRegions = effectiveRegionsByPage.get(pageIndex);
+    const effectiveBlocks = new Map((effectiveBlocksByPage[pageIndex] ?? []).map((block) => [block.id, block]));
+    const items: ExtractedTextBlock[] = [];
+    const seenRegions = new Set<string>();
+    for (const raw of currentBlocks) {
+      const region = regionsResult?.byBlockId.get(raw.id);
+      if (region) {
+        if (seenRegions.has(region.id)) continue;
+        seenRegions.add(region.id);
+        items.push(effectiveRegions?.get(region.id) ?? region.block);
+      } else {
+        items.push(effectiveBlocks.get(raw.id) ?? raw);
+      }
+    }
+    items.push(...newBlocks.filter((block) => block.pageIndex === pageIndex));
+    return items;
+  }, [currentBlocks, flowRegionsByPage, effectiveRegionsByPage, effectiveBlocksByPage, newBlocks, pageIndex]);
+
+  // Elementos que se dibujan en la página: bloques sueltos y regiones activas o
+  // seleccionadas (que sustituyen a sus párrafos). Los cuadros nuevos van aparte.
+  const renderItemsByPage = useMemo(() => {
+    const effectiveLookupByPage = new Map<number, Map<string, ExtractedTextBlock>>();
+    for (const [key, blocks] of Object.entries(effectiveBlocksByPage)) {
+      effectiveLookupByPage.set(Number(key), new Map(blocks.map((block) => [block.id, block])));
+    }
+    const result = new Map<number, RenderItem[]>();
+    for (const [key, blocks] of Object.entries(blocksByPage)) {
+      const page = Number(key);
+      const regionsResult = flowRegionsByPage.get(page);
+      const lookup = effectiveLookupByPage.get(page);
+      const items: RenderItem[] = [];
+      const seenRegions = new Set<string>();
+      for (const raw of blocks) {
+        const region = regionsResult?.byBlockId.get(raw.id);
+        if (region) {
+          const active = Boolean(edits[region.id] && isModified(region.block, edits[region.id]));
+          const selected = selectedId === region.id;
+          if (active || selected) {
+            if (!seenRegions.has(region.id)) {
+              seenRegions.add(region.id);
+              items.push({ kind: 'region', region, block: effectiveRegionsByPage.get(page)?.get(region.id) ?? region.block });
+            }
+          } else {
+            items.push({ kind: 'block', block: lookup?.get(raw.id) ?? raw });
+          }
+        } else {
+          items.push({ kind: 'block', block: lookup?.get(raw.id) ?? raw });
+        }
+      }
+      result.set(page, items);
+    }
+    return result;
+  }, [blocksByPage, flowRegionsByPage, effectiveBlocksByPage, effectiveRegionsByPage, edits, selectedId]);
 
   const selectedBlock = selectedId ? (blockById[selectedId] ?? null) : null;
   const selectedEdit = selectedBlock ? (edits[selectedId!] ?? makeEdit(selectedBlock)) : null;
@@ -892,9 +1042,14 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     setSelectedImageId(null);
   }, []);
 
-  /** Clic sobre un texto original: abre la edición con el cursor en el punto pulsado. */
+  /**
+   * Clic sobre un texto original: si pertenece a una región de flujo se abre la
+   * edición de toda la región (párrafos unificados) con el cursor en el punto
+   * pulsado; si es un bloque suelto, se edita ese bloque igualmente en el punto.
+   */
   const selectBlockAtHit = (block: ExtractedTextBlock, event: ReactMouseEvent<HTMLButtonElement>) => {
     const stage = stageRef.current;
+    const region = regionByBlockIdRef.current.get(block.id);
     const currentEdit = editsRef.current[block.id];
     const pristine = !currentEdit || (currentEdit.text === block.text && !currentEdit.deleted);
     pendingCaretRef.current = null;
@@ -903,11 +1058,34 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       if (rect.width > 0 && rect.height > 0) {
         const vx = ((event.clientX - rect.left) / rect.width) * pageWidthPt;
         const vy = ((event.clientY - rect.top) / rect.height) * pageHeightPt;
-        const index = caretIndexFromPoint(block, currentEdit ?? makeEdit(block), vx, vy);
-        if (index !== null) pendingCaretRef.current = { start: index, end: index };
+        const style = currentEdit ?? makeEdit(block);
+        if (region) {
+          const location = caretLocationFromPoint(block, style, vx, vy);
+          const lineStart = location ? region.lineStarts[block.id]?.[location.lineIndex] : undefined;
+          if (location && lineStart !== undefined) {
+            const index = lineStart + location.offset;
+            pendingCaretRef.current = { start: index, end: index };
+          }
+        } else {
+          const index = caretIndexFromPoint(block, style, vx, vy);
+          if (index !== null) pendingCaretRef.current = { start: index, end: index };
+        }
       }
     }
-    selectBlock(block.id);
+    selectBlock(region ? region.id : block.id);
+  };
+
+  /** Clic en la lista de textos: si el bloque pertenece a una región, se abre la región. */
+  const selectListBlock = (block: ExtractedTextBlock) => {
+    const region = regionByBlockIdRef.current.get(block.id);
+    if (region) {
+      const start = region.lineStarts[block.id]?.[0] ?? 0;
+      pendingCaretRef.current = { start, end: start };
+      selectBlock(region.id);
+    } else {
+      pendingCaretRef.current = null;
+      selectBlock(block.id);
+    }
   };
 
   // Enfocar el textarea al seleccionar un bloque o al deshacer/rehacer. Si se ha
@@ -1482,7 +1660,10 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     );
     const payloads: TextEditPayload[] = orderedModified.map(({ block, edit }) => {
       const isNew = Boolean(block.isNew);
-      const raw = isNew ? undefined : rawById.get(block.id);
+      // Una región de flujo agrupa varios párrafos originales: se quitan todos sus
+      // rectángulos originales y se redibuja el texto unificado en su posición.
+      const region = block.isRegion ? regionById.get(block.id) : undefined;
+      const raw = region ? region.block : isNew ? undefined : rawById.get(block.id);
       const shifted = Boolean(raw) && Math.abs(block.y - raw!.y) > 0.01;
       return {
         pageIndex: block.pageIndex,
@@ -1512,19 +1693,27 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
         // el tamaño e interlineado actuales; los textos originales la conservan.
         firstBaselineY: isNew ? block.y + baselineRatio(edit.family, edit.lineHeightFactor) * edit.fontSize : block.firstBaselineY,
         lineHeightFactor: edit.lineHeightFactor,
-        stripRegion: shifted && raw ? { x: raw.x, y: raw.y, width: raw.width + 1.5, height: raw.height } : undefined,
+        stripRegion: shifted && raw && !region ? { x: raw.x, y: raw.y, width: raw.width + 1.5, height: raw.height } : undefined,
+        stripRegions: region
+          ? region.memberRects.map((rect) => ({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }))
+          : undefined,
       };
     });
 
     // Párrafos sin editar que el flujo ha desplazado: se redibujan en su nueva
-    // posición y su texto original se quita de la ubicación antigua.
+    // posición y su texto original se quita de la ubicación antigua. Si el
+    // párrafo pertenece a una región, se desplaza con ella.
     const modifiedIds = new Set(orderedModified.map((item) => item.id));
     const followPayloads: TextEditPayload[] = [];
     for (const [pageKey, shifts] of flowShiftsByPage) {
-      const rawBlocks = blocksByPage[Number(pageKey)] ?? [];
+      const page = Number(pageKey);
+      const rawBlocks = blocksByPage[page] ?? [];
+      const regionsResult = flowRegionsByPage.get(page);
       for (const raw of rawBlocks) {
-        const shift = shifts.get(raw.id) ?? 0;
-        if (Math.abs(shift) < 0.01 || modifiedIds.has(raw.id)) continue;
+        const region = regionsResult?.byBlockId.get(raw.id);
+        const unitId = region ? region.id : raw.id;
+        const shift = shifts.get(unitId) ?? 0;
+        if (Math.abs(shift) < 0.01 || modifiedIds.has(unitId)) continue;
         const base = makeEdit(raw);
         followPayloads.push({
           pageIndex: raw.pageIndex,
@@ -1939,6 +2128,88 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     );
   };
 
+  /** Región de flujo (varios párrafos unificados): se edita como un solo texto continuo. */
+  const renderRegionBlock = (region: FlowRegion, block: ExtractedTextBlock) => {
+    const edit = edits[block.id] ?? makeEdit(block);
+    const selected = selectedId === block.id;
+    const left = block.x * pageScale;
+    const top = block.y * pageScale;
+    const widthPx = Math.max(12, block.width * pageScale + 2);
+    const originalHeight = Math.max(block.height, region.originalBottom - region.block.y);
+
+    if (edit.deleted) {
+      return (
+        <button
+          key={block.id}
+          type="button"
+          className="text-block-deleted"
+          style={{
+            left: `${left}px`,
+            top: `${top}px`,
+            width: `${widthPx}px`,
+            minHeight: `${Math.max(8, originalHeight * pageScale)}px`,
+            backgroundColor: edit.coverColor,
+          }}
+          onClick={() => selectBlock(block.id)}
+          aria-label={`Texto eliminado: ${snippet(block.text)}. Pulsa para seleccionarlo.`}
+        >
+          <span>Texto eliminado</span>
+        </button>
+      );
+    }
+
+    if (selected) {
+      return (
+        <BlockTextarea
+          key={`${block.id}-${resetToken}`}
+          block={block}
+          edit={edit}
+          scale={pageScale}
+          assignRef={(element) => {
+            textareaRef.current = element;
+          }}
+          onTextChange={handleTextChange}
+          onFocus={handleFocus}
+          onBlur={handleBlur}
+          onEscape={() => setSelectedId(null)}
+        />
+      );
+    }
+
+    const useSourceFont = edit.keepOriginalFont && Boolean(block.sourceFont);
+    return (
+      <button
+        key={block.id}
+        type="button"
+        className="text-block-preview is-region-preview"
+        style={{
+          left: `${left}px`,
+          top: `${top}px`,
+          width: `${widthPx}px`,
+          minHeight: `${Math.max(8, block.height * pageScale)}px`,
+          fontSize: `${edit.fontSize * pageScale}px`,
+          lineHeight: edit.lineHeightFactor,
+          fontFamily: useSourceFont
+            ? cssFontStackForSource(block.sourceFont, edit.family)
+            : edit.systemFamily
+              ? cssFontStackForFamily(edit.systemFamily, edit.family)
+              : cssFontFamily(edit.family),
+          fontWeight: edit.bold ? 700 : 400,
+          fontStyle: edit.italic ? 'italic' : 'normal',
+          textDecoration: textDecorationFor(edit),
+          textAlign: edit.align,
+          color: edit.color,
+          backgroundColor: edit.transparentBackground ? 'transparent' : edit.coverColor,
+        }}
+        onClick={() => selectBlock(block.id)}
+        aria-label={`Editar texto: ${snippet(edit.text)}`}
+        title="Haz clic para seguir editando"
+      >
+        {edit.text || ' '}
+      </button>
+    );
+  };
+
   return (
     <div className="tool-page">
       <ToolHeader {...EDIT_META} />
@@ -2041,8 +2312,14 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                   {/* Tapa el texto original (en el lienzo) de los párrafos que el flujo
                       ha desplazado; se dibujan de nuevo en su nueva posición. */}
                   {currentBlocks.map((block) => {
-                    const shift = flowShiftsByPage.get(pageIndex)?.get(block.id) ?? 0;
-                    if (Math.abs(shift) < 0.01) return null;
+                    const region = regionByBlockId.get(block.id);
+                    const regionShownAsUnit = region
+                      ? Boolean((edits[region.id] && isModified(region.block, edits[region.id])) || selectedId === region.id)
+                      : false;
+                    const shift = flowShiftsByPage.get(pageIndex)?.get(region ? region.id : block.id) ?? 0;
+                    // Se tapa la posición original si el bloque se ha desplazado o si su
+                    // región se está editando como un texto continuo.
+                    if (!regionShownAsUnit && Math.abs(shift) < 0.01) return null;
                     return (
                       <span
                         key={`flow-mask-${block.id}`}
@@ -2058,8 +2335,9 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                       />
                     );
                   })}
-                  {pageBlocks.map((block) => {
-                    if (block.isNew) return renderNewTextBlock(block);
+                  {(renderItemsByPage.get(pageIndex) ?? []).map((item) => {
+                    if (item.kind === 'region') return renderRegionBlock(item.region, item.block);
+                    const block = item.block;
                     const edit = edits[block.id];
                     const selected = selectedId === block.id;
                     const boxStyle: CSSProperties = {
@@ -2122,7 +2400,8 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                       );
                     }
 
-                    const flowShift = flowShiftsByPage.get(pageIndex)?.get(block.id) ?? 0;
+                    const blockRegion = regionByBlockId.get(block.id);
+                    const flowShift = flowShiftsByPage.get(pageIndex)?.get(blockRegion ? blockRegion.id : block.id) ?? 0;
                     // Los párrafos que el flujo desplaza se dibujan en su nueva posición
                     // aunque no estén editados (el texto original queda tapado por la máscara).
                     if (edit || Math.abs(flowShift) > 0.01) {
@@ -2191,6 +2470,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                       />
                     );
                   })}
+                  {newBlocks.filter((block) => block.pageIndex === pageIndex).map((block) => renderNewTextBlock(block))}
                 </div>
               ) : null}
 
@@ -2622,16 +2902,16 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
           <details className="panel text-blocks-card" open>
             <summary>
-              <span>Textos de esta página ({loadingPage ? '…' : pageBlocks.length})</span>
+              <span>Textos de esta página ({loadingPage ? '…' : pageListItems.length})</span>
               <ChevronRight size={16} aria-hidden="true" />
             </summary>
             <div className="text-blocks-list">
-              {loadingPage && pageBlocks.length === 0 ? (
+              {loadingPage && pageListItems.length === 0 ? (
                 <span className="field-hint">Analizando la página…</span>
-              ) : pageBlocks.length === 0 ? (
+              ) : pageListItems.length === 0 ? (
                 <span className="field-hint">No hay texto editable en esta página.</span>
               ) : (
-                pageBlocks.map((block) => {
+                pageListItems.map((block) => {
                   const edit = edits[block.id];
                   const modified = isModified(block, edit);
                   const copy = block.isNew
@@ -2644,11 +2924,11 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                       key={block.id}
                       type="button"
                       className={`text-block-item ${selectedId === block.id ? 'is-selected' : ''} ${modified ? 'is-modified' : ''}`}
-                      onClick={() => selectBlock(block.id)}
+                      onClick={() => selectListBlock(block)}
                     >
                       <span className="text-block-item-copy">{copy}</span>
                       <span className="text-block-item-meta">
-                        {block.isNew ? 'Nuevo' : `${block.fontSize} pt`}
+                        {block.isNew ? 'Nuevo' : block.isRegion ? `${block.fontSize} pt · unido` : `${block.fontSize} pt`}
                         {modified ? <i aria-label="Modificado" /> : null}
                       </span>
                     </button>

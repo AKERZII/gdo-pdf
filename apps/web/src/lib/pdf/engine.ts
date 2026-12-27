@@ -822,6 +822,8 @@ export interface TextEditPayload {
   transparentBackground?: boolean;
   /** Región original donde estaba el texto (para quitarlo aunque el bloque se haya desplazado). */
   stripRegion?: { x: number; y: number; width: number; height: number };
+  /** Varias regiones originales que reemplaza un mismo texto (párrafos unificados en una región de flujo). */
+  stripRegions?: { x: number; y: number; width: number; height: number }[];
   /** Párrafo sin editar que solo se redibuja desplazado por el flujo de los párrafos anteriores. */
   followOnly?: boolean;
   /** Si es true se intenta conservar la fuente original del PDF (incrustada o equivalente). */
@@ -874,24 +876,38 @@ function stripOriginalTextFromPage(
   if (!combined) return null;
 
   const padding = 2.5;
-  const regions = edits.map((edit) => {
-    // Los párrafos que el flujo ha desplazado se quitan de su posición original.
-    const region = edit.stripRegion ?? edit;
-    return {
-      x0: region.x - padding,
-      x1: region.x + region.width + padding,
-      y0: geometry.rawHeight - (region.y + region.height) - padding,
-      y1: geometry.rawHeight - region.y + padding,
-    };
+  const regions: { x0: number; x1: number; y0: number; y1: number }[] = [];
+  const ownerByRegion: number[] = [];
+  edits.forEach((edit, editIndex) => {
+    // Los párrafos que el flujo ha desplazado se quitan de su posición original;
+    // una región de flujo puede reemplazar varios bloques originales a la vez.
+    const rects = edit.stripRegions ?? [edit.stripRegion ?? edit];
+    for (const region of rects) {
+      regions.push({
+        x0: region.x - padding,
+        x1: region.x + region.width + padding,
+        y0: geometry.rawHeight - (region.y + region.height) - padding,
+        y1: geometry.rawHeight - region.y + padding,
+      });
+      ownerByRegion.push(editIndex);
+    }
   });
 
   const filtered = removeTextInRegions(combined, regions);
   if (!filtered || filtered.removed === 0) return null;
 
+  const usageByEdit: RegionFontUsage[] = edits.map(() => ({}));
+  filtered.fontsByRegion.forEach((usage, regionIndex) => {
+    const owner = ownerByRegion[regionIndex];
+    if (owner === undefined || !usage) return;
+    const target = usageByEdit[owner]!;
+    for (const [font, weight] of Object.entries(usage)) target[font] = (target[font] ?? 0) + weight;
+  });
+
   const newStream = doc.context.flateStream(filtered.bytes);
   const newRef = doc.context.register(newStream);
   page.node.set(PDFName.of('Contents'), newRef);
-  return filtered.fontsByRegion;
+  return usageByEdit;
 }
 
 type PdfFontkit = Parameters<PDFDocument['registerFontkit']>[0];

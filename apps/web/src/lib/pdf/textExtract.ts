@@ -38,6 +38,8 @@ export interface ExtractedTextBlock {
   sourceFont?: PdfSourceFont | null;
   /** Cuadro de texto nuevo creado dentro del editor (no procede del PDF original). */
   isNew?: boolean;
+  /** Bloque sintético que agrupa varios párrafos consecutivos para editarlos como un texto continuo. */
+  isRegion?: boolean;
 }
 
 interface RawItem {
