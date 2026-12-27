@@ -61,7 +61,7 @@ import {
 import { listWordFonts, type WordFontFamily } from '../lib/pdf/systemFonts';
 import { FontPicker } from './FontPicker';
 import { ImageInspectorCard } from './ImageInspectorCard';
-import { buildFlowRegions, caretIndexFromPoint, caretLocationFromPoint, computeFlowShifts, type FlowRegion, type FlowRegionsResult } from './textFlow';
+import { buildFlowRegions, caretIndexFromFlowPoint, caretIndexFromPoint, caretLocationFromPoint, computeFlowShifts, type FlowRegion, type FlowRegionsResult } from './textFlow';
 import {
   IMAGE_ACCEPT,
   clamp,
@@ -366,10 +366,12 @@ function sourceAlignedBox(
   edit: EditState,
   scale: number,
 ): { top: number; paddingTop: number; minHeight: number } {
-  const baseMin = Math.max(8, block.height * scale);
-  // Los cuadros nuevos y las regiones de flujo se anclan por la esquina superior
-  // izquierda: al cambiar el tamaño de letra o el interlineado crecen hacia abajo.
-  if (block.isNew || block.isRegion) return { top: block.y, paddingTop: 0, minHeight: baseMin };
+  // Los cuadros nuevos, las regiones de flujo y los textos ya editados se
+  // dibujan con el alto que ocupa su contenido actual (no el original): así,
+  // si el texto se acorta, los párrafos siguientes suben justo debajo y no
+  // quedan huecos blancos ni texto superpuesto. El texto original se tapa con
+  // una máscara aparte.
+  if (block.isNew || block.isRegion) return { top: block.y, paddingTop: 0, minHeight: 8 };
   // La primera línea base se mantiene en su sitio aunque cambien el tamaño o el
   // interlineado: se usan las métricas de la fuente original o, si no, las de la
   // familia estándar (las mismas que emplea el extractor para situar el bloque).
@@ -383,7 +385,7 @@ function sourceAlignedBox(
   return {
     top,
     paddingTop: Math.max(0, (contentTop - top) * scale),
-    minHeight: Math.max(baseMin, (block.y + block.height - top) * scale),
+    minHeight: 8,
   };
 }
 
@@ -1023,6 +1025,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       }
       // Si había otro bloque seleccionado, perder el foco confirma su edición.
       if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+      discardEmptyNewText(id);
       activeSnapshotRef.current = cloneSnapshot({
         edits: editsRef.current,
         images: imagesRef.current,
@@ -1036,11 +1039,47 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
     [],
   );
 
+  /**
+   * Descarta los cuadros de texto nuevos que se han quedado vacíos (y sin
+   * formato personalizado) al salir de ellos: así no quedan marcadores
+   * «Escribe aquí…» sueltos por la página cuando se hace clic en otro sitio.
+   */
+  const discardEmptyNewText = useCallback((keepId?: string | null) => {
+    const blocks = newBlocksRef.current;
+    if (blocks.length === 0) return;
+    const currentEdits = editsRef.current;
+    let changed = false;
+    let nextEdits = currentEdits;
+    const nextBlocks = blocks.filter((block) => {
+      if (block.id === keepId) return true;
+      const edit = currentEdits[block.id];
+      if (edit && edit.text.trim().length > 0) return true;
+      if (edit && !sameEdit(edit, makeEdit(block))) return true;
+      changed = true;
+      if (edit) {
+        if (nextEdits === currentEdits) nextEdits = { ...currentEdits };
+        delete nextEdits[block.id];
+      }
+      return false;
+    });
+    if (!changed) return;
+    newBlocksRef.current = nextBlocks;
+    editsRef.current = nextEdits;
+    setNewBlocks(nextBlocks);
+    setEdits(nextEdits);
+  }, []);
+
+  const endTextEditing = useCallback(() => {
+    discardEmptyNewText();
+    setSelectedId(null);
+  }, [discardEmptyNewText]);
+
   const clearSelection = useCallback(() => {
     if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+    discardEmptyNewText();
     setSelectedId(null);
     setSelectedImageId(null);
-  }, []);
+  }, [discardEmptyNewText]);
 
   /**
    * Clic sobre un texto original: si pertenece a una región de flujo se abre la
@@ -1073,6 +1112,26 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
       }
     }
     selectBlock(region ? region.id : block.id);
+  };
+
+  /**
+   * Clic sobre un texto ya modificado (vista previa): abre la edición y coloca
+   * el cursor en la línea y el carácter más cercanos al punto pulsado, en vez
+   * de mandarlo siempre al final del bloque.
+   */
+  const beginEditAtPoint = (block: ExtractedTextBlock, edit: EditState, event: ReactMouseEvent<HTMLElement>) => {
+    const stage = stageRef.current;
+    pendingCaretRef.current = null;
+    if (stage) {
+      const rect = stage.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const vx = ((event.clientX - rect.left) / rect.width) * pageWidthPt;
+        const vy = ((event.clientY - rect.top) / rect.height) * pageHeightPt;
+        const index = caretIndexFromFlowPoint(block, edit, vx, vy);
+        if (index !== null) pendingCaretRef.current = { start: index, end: index };
+      }
+    }
+    selectBlock(block.id);
   };
 
   /** Clic en la lista de textos: si el bloque pertenece a una región, se abre la región. */
@@ -1216,10 +1275,38 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   const addNewTextBlock = () => {
     if (op.busy) return;
     if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+    discardEmptyNewText();
     setSelectedImageId(null);
     setSelectedId(null);
     const indexOnPage = newBlocksRef.current.filter((block) => block.pageIndex === pageIndex).length;
     const block = makeNewTextBlock(pageIndex, pageWidthPt, pageHeightPt, indexOnPage);
+    commitNewBlocks([...newBlocksRef.current, block]);
+    setSelectedId(block.id);
+  };
+
+  /**
+   * Doble clic en una zona vacía de la página: crea ahí mismo un cuadro de texto
+   * nuevo y transparente, listo para escribir (como escribir en una hoja en blanco).
+   */
+  const addNewTextBlockAt = (vx: number, vy: number) => {
+    if (op.busy || loadingPage) return;
+    if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+    discardEmptyNewText();
+    setSelectedImageId(null);
+    setSelectedId(null);
+    const indexOnPage = newBlocksRef.current.filter((block) => block.pageIndex === pageIndex).length;
+    const base = makeNewTextBlock(pageIndex, pageWidthPt, pageHeightPt, indexOnPage);
+    const width = Math.max(90, Math.min(Math.round(pageWidthPt * 0.55), Math.round(pageWidthPt - vx - 16)));
+    const x = Math.max(8, Math.min(Math.round(vx - 4), Math.max(8, pageWidthPt - width - 8)));
+    const y = Math.max(12, Math.min(Math.round(vy - NEW_TEXT_FONT_SIZE * 0.9), Math.max(12, pageHeightPt - 48)));
+    const block: ExtractedTextBlock = {
+      ...base,
+      x,
+      y,
+      width,
+      firstBaselineY: y + NEW_TEXT_FONT_SIZE * 0.9,
+      align: 'left',
+    };
     commitNewBlocks([...newBlocksRef.current, block]);
     setSelectedId(block.id);
   };
@@ -2027,7 +2114,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
             onTextChange={handleTextChange}
             onFocus={handleFocus}
             onBlur={handleBlur}
-            onEscape={() => setSelectedId(null)}
+            onEscape={endTextEditing}
             placeholder="Escribe aquí…"
           />
           <div
@@ -2118,7 +2205,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
         onClick={(event) => {
           event.stopPropagation();
           if (performance.now() < suppressTextClickUntilRef.current) return;
-          selectBlock(block.id);
+          beginEditAtPoint(block, edit, event);
         }}
         aria-label={`Editar texto: ${snippet(edit.text)}`}
         title="Haz clic para editar o arrastra para mover"
@@ -2129,34 +2216,16 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
   };
 
   /** Región de flujo (varios párrafos unificados): se edita como un solo texto continuo. */
-  const renderRegionBlock = (region: FlowRegion, block: ExtractedTextBlock) => {
+  const renderRegionBlock = (block: ExtractedTextBlock) => {
     const edit = edits[block.id] ?? makeEdit(block);
     const selected = selectedId === block.id;
     const left = block.x * pageScale;
     const top = block.y * pageScale;
     const widthPx = Math.max(12, block.width * pageScale + 2);
-    const originalHeight = Math.max(block.height, region.originalBottom - region.block.y);
 
-    if (edit.deleted) {
-      return (
-        <button
-          key={block.id}
-          type="button"
-          className="text-block-deleted"
-          style={{
-            left: `${left}px`,
-            top: `${top}px`,
-            width: `${widthPx}px`,
-            minHeight: `${Math.max(8, originalHeight * pageScale)}px`,
-            backgroundColor: edit.coverColor,
-          }}
-          onClick={() => selectBlock(block.id)}
-          aria-label={`Texto eliminado: ${snippet(block.text)}. Pulsa para seleccionarlo.`}
-        >
-          <span>Texto eliminado</span>
-        </button>
-      );
-    }
+    // Un texto eliminado desaparece de la página (como en Word); se puede
+    // restaurar desde la lista o desde el panel derecho.
+    if (edit.deleted) return null;
 
     if (selected) {
       return (
@@ -2171,7 +2240,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
           onTextChange={handleTextChange}
           onFocus={handleFocus}
           onBlur={handleBlur}
-          onEscape={() => setSelectedId(null)}
+          onEscape={endTextEditing}
         />
       );
     }
@@ -2186,7 +2255,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
           left: `${left}px`,
           top: `${top}px`,
           width: `${widthPx}px`,
-          minHeight: `${Math.max(8, block.height * pageScale)}px`,
+          minHeight: '8px',
           fontSize: `${edit.fontSize * pageScale}px`,
           lineHeight: edit.lineHeightFactor,
           fontFamily: useSourceFont
@@ -2201,7 +2270,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
           color: edit.color,
           backgroundColor: edit.transparentBackground ? 'transparent' : edit.coverColor,
         }}
-        onClick={() => selectBlock(block.id)}
+        onClick={(event) => beginEditAtPoint(block, edit, event)}
         aria-label={`Editar texto: ${snippet(edit.text)}`}
         title="Haz clic para seguir editando"
       >
@@ -2289,10 +2358,23 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
               style={{ maxWidth: `${stageMaxWidth}px` }}
               onClick={(event) => {
                 const target = event.target as HTMLElement | null;
-                if (target?.closest('.text-block-editor, .text-block-preview, .text-hit, .text-block-deleted, .image-object, .new-text-frame')) return;
+                if (target?.closest('.text-block-editor, .text-block-preview, .text-hit, .text-block-deleted, .image-object, .new-text-frame, .text-block-new-empty')) return;
                 clearSelection();
               }}
-              aria-label={`Página ${pageIndex + 1} del documento. Haz clic en un texto para editarlo, añade texto o inserta una imagen.`}
+              onDoubleClick={(event) => {
+                const target = event.target as HTMLElement | null;
+                if (target?.closest('.text-block-editor, .text-block-preview, .text-hit, .text-block-deleted, .image-object, .new-text-frame, .text-block-new-empty')) return;
+                if (op.busy || loadingPage) return;
+                const stage = stageRef.current;
+                if (!stage) return;
+                const rect = stage.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) return;
+                const vx = ((event.clientX - rect.left) / rect.width) * pageWidthPt;
+                const vy = ((event.clientY - rect.top) / rect.height) * pageHeightPt;
+                event.preventDefault();
+                addNewTextBlockAt(vx, vy);
+              }}
+              aria-label={`Página ${pageIndex + 1} del documento. Haz clic en un texto para editarlo, haz doble clic en una zona vacía para escribir ahí o inserta una imagen.`}
             >
               <PdfPageCanvas
                 doc={pdfState.doc}
@@ -2309,34 +2391,36 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
               {pageScale > 0 ? (
                 <div className="text-blocks-layer">
-                  {/* Tapa el texto original (en el lienzo) de los párrafos que el flujo
-                      ha desplazado; se dibujan de nuevo en su nueva posición. */}
+                  {/* Tapa el texto original (en el lienzo) de los párrafos que se han
+                      desplazado por el flujo, que están editados o seleccionados: debajo
+                      se dibuja su nueva versión (o nada, si se han eliminado). */}
                   {currentBlocks.map((block) => {
                     const region = regionByBlockId.get(block.id);
                     const regionShownAsUnit = region
                       ? Boolean((edits[region.id] && isModified(region.block, edits[region.id])) || selectedId === region.id)
                       : false;
+                    const singleShown = !region && (Boolean(edits[block.id]) || selectedId === block.id);
                     const shift = flowShiftsByPage.get(pageIndex)?.get(region ? region.id : block.id) ?? 0;
-                    // Se tapa la posición original si el bloque se ha desplazado o si su
-                    // región se está editando como un texto continuo.
-                    if (!regionShownAsUnit && Math.abs(shift) < 0.01) return null;
+                    if (!regionShownAsUnit && !singleShown && Math.abs(shift) < 0.01) return null;
                     return (
                       <span
                         key={`flow-mask-${block.id}`}
                         className="text-flow-mask"
                         aria-hidden="true"
                         style={{
-                          left: `${block.x * pageScale}px`,
-                          top: `${block.y * pageScale}px`,
-                          width: `${Math.max(10, block.width * pageScale + 2)}px`,
-                          height: `${Math.max(8, block.height * pageScale)}px`,
+                          // Un pequeño margen extra cubre los ascendentes y el suavizado
+                          // del texto original para que no queden restos visibles.
+                          left: `${(block.x - 2) * pageScale}px`,
+                          top: `${(block.y - 3) * pageScale}px`,
+                          width: `${Math.max(10, (block.width + 4) * pageScale + 2)}px`,
+                          height: `${Math.max(8, (block.height + 5) * pageScale)}px`,
                           backgroundColor: block.coverColor,
                         }}
                       />
                     );
                   })}
                   {(renderItemsByPage.get(pageIndex) ?? []).map((item) => {
-                    if (item.kind === 'region') return renderRegionBlock(item.region, item.block);
+                    if (item.kind === 'region') return renderRegionBlock(item.block);
                     const block = item.block;
                     const edit = edits[block.id];
                     const selected = selectedId === block.id;
@@ -2345,24 +2429,13 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                       top: `${block.y * pageScale}px`,
                       width: `${Math.max(10, block.width * pageScale + 2)}px`,
                     };
-                    const minHeightPx = `${Math.max(8, block.height * pageScale)}px`;
+
+                    // Como en Word, un texto eliminado desaparece de la página; el hueco
+                    // lo ocupan los párrafos siguientes y se puede restaurar desde la lista
+                    // o desde el panel derecho.
+                    if (edit?.deleted) return null;
 
                     if (selected && edit) {
-                      if (edit.deleted) {
-                        return (
-                          <button
-                            key={block.id}
-                            type="button"
-                            className="text-block-deleted"
-                            style={{ ...boxStyle, minHeight: minHeightPx, backgroundColor: edit.coverColor }}
-                            onClick={() => selectBlock(block.id)}
-                            aria-label="Texto eliminado. Pulsa para restaurarlo desde el panel derecho."
-                            title="Texto eliminado"
-                          >
-                            <span>Texto eliminado</span>
-                          </button>
-                        );
-                      }
                       return (
                         <BlockTextarea
                           key={`${block.id}-${resetToken}`}
@@ -2375,7 +2448,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                           onTextChange={handleTextChange}
                           onFocus={handleFocus}
                           onBlur={handleBlur}
-                          onEscape={() => setSelectedId(null)}
+                          onEscape={endTextEditing}
                         />
                       );
                     }
@@ -2395,7 +2468,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                           onTextChange={handleTextChange}
                           onFocus={handleFocus}
                           onBlur={handleBlur}
-                          onEscape={() => setSelectedId(null)}
+                          onEscape={endTextEditing}
                         />
                       );
                     }
@@ -2405,20 +2478,6 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                     // Los párrafos que el flujo desplaza se dibujan en su nueva posición
                     // aunque no estén editados (el texto original queda tapado por la máscara).
                     if (edit || Math.abs(flowShift) > 0.01) {
-                      if (edit?.deleted) {
-                        return (
-                          <button
-                            key={block.id}
-                            type="button"
-                            className="text-block-deleted"
-                            style={{ ...boxStyle, minHeight: minHeightPx, backgroundColor: edit.coverColor }}
-                            onClick={() => selectBlock(block.id)}
-                            aria-label={`Texto eliminado: ${snippet(block.text)}. Pulsa para seleccionarlo.`}
-                          >
-                            <span>Texto eliminado</span>
-                          </button>
-                        );
-                      }
                       const display = edit ?? makeEdit(block);
                       const aligned = sourceAlignedBox(block, display, pageScale);
                       const useSourceFont = display.keepOriginalFont && Boolean(block.sourceFont);
@@ -2447,7 +2506,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                             backgroundColor: display.transparentBackground ? 'transparent' : display.coverColor,
                           }}
                           onClick={(event) => {
-                            if (edit) selectBlock(block.id);
+                            if (edit) beginEditAtPoint(block, edit, event);
                             else selectBlockAtHit(block, event);
                           }}
                           aria-label={`Editar texto: ${snippet(display.text)}`}
@@ -2455,6 +2514,37 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                         >
                           {display.text || ' '}
                         </button>
+                      );
+                    }
+
+                    // Texto original sin editar: cada línea tiene su propia zona de clic
+                    // ajustada al texto, para que pulsar en un espacio vacío de alrededor
+                    // o entre párrafos no seleccione ni edite nada.
+                    if (block.lines.length > 0) {
+                      return (
+                        <Fragment key={block.id}>
+                          {block.lines.map((line, lineIndex) => {
+                            const lineSize = Math.max(4, line.fontSize || block.fontSize);
+                            const leftPt = line.x - 1.5;
+                            const topPt = line.baselineY - lineSize * 0.9;
+                            return (
+                              <button
+                                key={`${block.id}-line-${lineIndex}`}
+                                type="button"
+                                className="text-hit text-hit-line"
+                                style={{
+                                  left: `${leftPt * pageScale}px`,
+                                  top: `${topPt * pageScale}px`,
+                                  width: `${Math.max(8, (line.width + 3) * pageScale)}px`,
+                                  height: `${lineSize * 1.18 * pageScale}px`,
+                                }}
+                                onClick={(event) => selectBlockAtHit(block, event)}
+                                aria-label={`Editar texto: ${snippet(line.text || block.text)}`}
+                                title="Haz clic para editar este texto"
+                              />
+                            );
+                          })}
+                        </Fragment>
                       );
                     }
 
@@ -2514,7 +2604,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
             </p>
           ) : (
             <p className="stage-empty-hint">
-              <strong>Haz clic sobre cualquier texto</strong> para escribir directamente donde pulsas: si el párrafo crece o se acorta, los párrafos siguientes de su columna se desplazan solos y los títulos, pies e imágenes se quedan en su sitio. También puedes <strong>añadir textos nuevos</strong> e <strong>insertar imágenes</strong>. Pulsa <kbd>Esc</kbd> o fuera del texto para terminar.
+              <strong>Haz clic sobre cualquier texto</strong> para escribir directamente donde pulsas: si el párrafo crece o se acorta, los párrafos siguientes de su columna se desplazan solos y los títulos, pies e imágenes se quedan en su sitio. También puedes <strong>hacer doble clic en una zona vacía</strong> para escribir ahí mismo, usar <strong>Añadir texto</strong> o <strong>Insertar imagen</strong>. Pulsa <kbd>Esc</kbd> o fuera del texto para terminar.
             </p>
           )}
 

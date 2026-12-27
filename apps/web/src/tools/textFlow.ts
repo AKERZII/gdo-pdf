@@ -236,6 +236,134 @@ export function caretIndexFromPoint(
 }
 
 /* ------------------------------------------------------------------ */
+/* Cursor en textos ya modificados                                     */
+/* ------------------------------------------------------------------ */
+
+interface FlowWrappedLine {
+  /** Inicio (incluido) y fin (excluido) de la línea en el texto completo. */
+  start: number;
+  end: number;
+  /** Ancho medido de la línea (sin contar espacios sobrantes). */
+  width: number;
+}
+
+/**
+ * Parte `text` en líneas visuales como lo haría el textarea del editor:
+ * respeta los saltos de línea explícitos y ajusta las palabras al ancho.
+ */
+function wrapFlowLines(ctx: CanvasRenderingContext2D, text: string, width: number): FlowWrappedLine[] {
+  const lines: FlowWrappedLine[] = [];
+  let cursor = 0;
+  const length = text.length;
+  do {
+    const newline = text.indexOf('\n', cursor);
+    const paragraphEnd = newline === -1 ? length : newline;
+    const paragraph = text.slice(cursor, paragraphEnd);
+    if (paragraph.length === 0) {
+      lines.push({ start: cursor, end: cursor, width: 0 });
+    } else {
+      const words: { start: number; end: number; text: string }[] = [];
+      const wordPattern = /\S+/g;
+      let match: RegExpExecArray | null;
+      while ((match = wordPattern.exec(paragraph)) !== null) {
+        words.push({ start: cursor + match.index, end: cursor + match.index + match[0].length, text: match[0] });
+      }
+      let firstWord = words[0]!;
+      let lineStart = firstWord.start;
+      let lineEnd = firstWord.end;
+      let lineText = firstWord.text;
+      for (let index = 1; index < words.length; index += 1) {
+        const word = words[index]!;
+        const candidate = `${lineText} ${word.text}`;
+        if (ctx.measureText(candidate).width <= width) {
+          lineText = candidate;
+          lineEnd = word.end;
+          continue;
+        }
+        lines.push({ start: lineStart, end: lineEnd, width: ctx.measureText(lineText).width });
+        // Palabra más larga que el ancho: se parte por caracteres, como en el PDF.
+        if (ctx.measureText(word.text).width <= width) {
+          lineStart = word.start;
+          lineEnd = word.end;
+          lineText = word.text;
+          continue;
+        }
+        let chunk = '';
+        let chunkStart = word.start;
+        for (let pos = 0; pos < word.text.length; pos += 1) {
+          const char = word.text[pos]!;
+          const next = chunk + char;
+          if (chunk && ctx.measureText(next).width > width) {
+            lines.push({ start: chunkStart, end: chunkStart + chunk.length, width: ctx.measureText(chunk).width });
+            chunk = char;
+            chunkStart = word.start + pos;
+          } else {
+            chunk = next;
+          }
+        }
+        lineStart = chunkStart;
+        lineEnd = chunkStart + chunk.length;
+        lineText = chunk;
+      }
+      lines.push({ start: lineStart, end: lineEnd, width: ctx.measureText(lineText).width });
+    }
+    cursor = newline === -1 ? length + 1 : paragraphEnd + 1;
+  } while (cursor <= length);
+  return lines.length > 0 ? lines : [{ start: 0, end: 0, width: 0 }];
+}
+
+/**
+ * Índice de carácter más cercano a un clic dentro de un bloque cuyo texto ya
+ * está editado (vista previa con el texto reajustado por el editor). Se usa
+ * para que al volver a hacer clic sobre un texto modificado el cursor caiga
+ * donde se pulsa y no al final del bloque.
+ */
+export function caretIndexFromFlowPoint(
+  block: ExtractedTextBlock,
+  edit: FlowTextStyle,
+  vx: number,
+  vy: number,
+): number | null {
+  const ctx = getMeasureContext();
+  if (!ctx) return null;
+  const text = edit.text;
+  if (text.length === 0) return null;
+  const width = Math.max(4, block.width + 1.5);
+  ctx.font = canvasFont(block, edit);
+  const lines = wrapFlowLines(ctx, text, width);
+  const lineHeight = Math.max(1, edit.lineHeightFactor * edit.fontSize);
+  // Borde superior de la caja de texto: la primera línea base queda en
+  // firstBaselineY, igual que en el textarea y en el PDF.
+  const textTop = block.firstBaselineY - baselineRatio(block.family, edit.lineHeightFactor) * edit.fontSize;
+  const rawLine = Math.floor((vy - textTop) / lineHeight);
+  const lineIndex = Math.max(0, Math.min(lines.length - 1, rawLine));
+  const line = lines[lineIndex]!;
+  const lineText = text.slice(line.start, line.end);
+  if (lineText.length === 0) {
+    // Línea en blanco: el cursor se coloca al principio de esa línea.
+    return Math.max(0, Math.min(text.length, line.start));
+  }
+  let lineLeft = block.x;
+  if (block.align === 'center') lineLeft = block.x + (width - line.width) / 2;
+  else if (block.align === 'right') lineLeft = block.x + width - line.width;
+  const relativeX = vx - lineLeft;
+  let offset = 0;
+  let bestDistance = Infinity;
+  for (let k = 0; k <= lineText.length; k += 1) {
+    // Los espacios al final de una línea no se dibujan: se miden sin recortar
+    // para que el cursor pueda quedar al final de la palabra.
+    const measured = lineText.slice(0, k);
+    const w = ctx.measureText(measured).width;
+    const distance = Math.abs(w - relativeX);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      offset = k;
+    }
+  }
+  return Math.max(0, Math.min(text.length, line.start + offset));
+}
+
+/* ------------------------------------------------------------------ */
 /* Regiones de flujo: párrafos consecutivos con el mismo estilo que se */
 /* editan como un solo texto continuo, como en Word.                   */
 /* ------------------------------------------------------------------ */

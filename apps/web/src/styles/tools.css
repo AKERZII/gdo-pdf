@@ -686,6 +686,13 @@
   outline: none;
 }
 
+/* Cada línea de un texto sin editar tiene su propia zona de clic ajustada al
+   texto; las zonas no se solapan con los huecos entre párrafos ni con márgenes. */
+.text-hit-line {
+  padding: 0;
+  border-radius: 2px;
+}
+
 .text-block-editor {
   position: absolute;
   display: block;
