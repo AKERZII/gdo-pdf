@@ -133,6 +133,15 @@ function stripSubsetPrefix(name: string): string {
   return name.replace(/^[A-Z]{6}\+/, '');
 }
 
+/**
+ * Algunas fuentes embebidas (o reincrustadas al editar) llevan un sufijo
+ * numérico propio, p. ej. "CenturyGothic-2668". Se quita para reconocer la
+ * familia real ("Century Gothic") y poder resolverla en Windows o en la vista previa.
+ */
+function stripSyntheticFontSuffix(name: string): string {
+  return name.replace(/[-_ ]?\d{2,6}$/, '').trim() || name;
+}
+
 function prettyName(name: string): string {
   return name
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
@@ -151,7 +160,7 @@ function displayNameForOther(cleanName: string): string {
 }
 
 function classifyBaseFont(rawBaseFont: string): Omit<PdfSourceFont, 'resource' | 'embedded'> {
-  const baseFont = stripSubsetPrefix(decodePdfName(rawBaseFont));
+  const baseFont = stripSyntheticFontSuffix(stripSubsetPrefix(decodePdfName(rawBaseFont)));
   const lower = baseFont.toLowerCase();
   const cleanName = baseFont.replace(/[,_]+/g, '-');
 

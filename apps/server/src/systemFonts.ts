@@ -97,6 +97,9 @@ export function parseBaseFont(baseFont: string): { familyKey: string; bold: bool
 
   for (let token of tokens) {
     if (!token) continue;
+    // Sufijos numéricos que añaden algunas fuentes reincrustadas ("CenturyGothic-2668"):
+    // no forman parte del nombre de la familia instalada.
+    if (/^\d+$/.test(token)) continue;
     if (/^(bolditalic|boldoblique)$/.test(token)) {
       bold = true;
       italic = true;
@@ -273,6 +276,11 @@ export async function resolveInstalledFont(
   const parsed = parseBaseFont(baseFont);
   const candidates: string[] = [];
   if (parsed.familyKey) candidates.push(parsed.familyKey);
+  // Por si el nombre llegó pegado sin separador ("CenturyGothic2668").
+  const withoutDigits = parsed.familyKey.replace(/\d{2,6}$/, '');
+  if (withoutDigits && withoutDigits !== parsed.familyKey && !candidates.includes(withoutDigits)) {
+    candidates.push(withoutDigits);
+  }
   let stripped = parsed.familyKey.replace(WEIGHT_SUFFIXES, '');
   while (stripped && stripped !== parsed.familyKey) {
     if (!candidates.includes(stripped)) candidates.push(stripped);

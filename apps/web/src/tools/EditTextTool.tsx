@@ -2914,17 +2914,30 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                 pageListItems.map((block) => {
                   const edit = edits[block.id];
                   const modified = isModified(block, edit);
+                  const fullText = edit?.deleted ? '(eliminado) ' + block.text : (edit?.text ?? block.text);
+                  // En una región unificada se indica cuántos párrafos más incluye,
+                  // para que no parezca que faltan textos en la lista.
+                  const regionParagraphs = block.isRegion
+                    ? fullText.split(/\n+/).map((part) => part.trim()).filter(Boolean)
+                    : [];
                   const copy = block.isNew
                     ? edit?.text.trim()
                       ? snippet(edit.text, 52)
                       : 'Cuadro de texto nuevo (vacío)'
-                    : snippet(edit?.deleted ? '(eliminado) ' + block.text : (edit?.text ?? block.text), 52);
+                    : block.isRegion && regionParagraphs.length > 1
+                      ? `${snippet(regionParagraphs[0]!, 32)} (+${regionParagraphs.length - 1} párrafos)`
+                      : snippet(fullText, 52);
                   return (
                     <button
                       key={block.id}
                       type="button"
                       className={`text-block-item ${selectedId === block.id ? 'is-selected' : ''} ${modified ? 'is-modified' : ''}`}
                       onClick={() => selectListBlock(block)}
+                      title={
+                        block.isRegion
+                          ? 'Párrafos unidos como un solo texto: al hacer clic en cualquiera de ellos se editan todos seguidos.'
+                          : undefined
+                      }
                     >
                       <span className="text-block-item-copy">{copy}</span>
                       <span className="text-block-item-meta">
