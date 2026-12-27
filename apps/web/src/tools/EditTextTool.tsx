@@ -484,41 +484,6 @@ function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, o
         onTextChange(block.id, event.currentTarget.value);
         resize();
       }}
-      onClick={(event) => {
-        const element = event.currentTarget;
-        const clickX = event.clientX;
-        const clickY = event.clientY;
-        // En regiones unificadas los párrafos se separan con líneas en blanco para
-        // reproducir el espaciado original. Si se pulsa en ese hueco (que parece
-        // vacío), el cursor se lleva al carácter más cercano del párrafo de arriba
-        // o de abajo según dónde se pulse, como en un procesador de textos.
-        window.setTimeout(() => {
-          const value = element.value;
-          const start = element.selectionStart;
-          if (start !== element.selectionEnd) return;
-          if (start <= 0 || start >= value.length) return;
-          if (value[start - 1] !== '\n' || value[start] !== '\n') return;
-          const rect = element.getBoundingClientRect();
-          if (rect.width > 0 && rect.height > 0 && scale > 0) {
-            const vx = block.x + (clickX - rect.left) / scale;
-            const vy =
-              block.firstBaselineY -
-              baselineRatio(block.family, edit.lineHeightFactor) * edit.fontSize +
-              (clickY - rect.top) / scale;
-            const index = caretIndexFromFlowPoint(block, edit, vx, vy);
-            if (index !== null) {
-              element.setSelectionRange(index, index);
-              return;
-            }
-          }
-          let runStart = start - 1;
-          while (runStart > 0 && value[runStart - 1] === '\n') runStart -= 1;
-          let runEnd = start;
-          while (runEnd + 1 < value.length && value[runEnd + 1] === '\n') runEnd += 1;
-          const target = start - runStart <= (runEnd - runStart) / 2 ? runStart : runEnd + 1;
-          element.setSelectionRange(target, target);
-        }, 0);
-      }}
       onFocus={onFocus}
       onBlur={onBlur}
       onKeyDown={(event) => {

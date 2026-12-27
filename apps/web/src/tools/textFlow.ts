@@ -338,31 +338,12 @@ export function caretIndexFromFlowPoint(
   const textTop = block.firstBaselineY - baselineRatio(block.family, edit.lineHeightFactor) * edit.fontSize;
   const rawLine = Math.floor((vy - textTop) / lineHeight);
   const lineIndex = Math.max(0, Math.min(lines.length - 1, rawLine));
-  let line = lines[lineIndex]!;
-  let lineText = text.slice(line.start, line.end);
-  if (lineText.length === 0) {
-    // Línea en blanco (separador entre párrafos): se elige la línea de texto
-    // más cercana por arriba o por abajo y el cursor se coloca en el carácter
-    // más cercano a la x pulsada, como en un procesador de textos.
-    let above = lineIndex - 1;
-    while (above >= 0 && lines[above]!.end === lines[above]!.start) above -= 1;
-    let below = lineIndex + 1;
-    while (below < lines.length && lines[below]!.end === lines[below]!.start) below += 1;
-    const hasAbove = above >= 0;
-    const hasBelow = below < lines.length;
-    if (!hasAbove && !hasBelow) return 0;
-    const pick =
-      hasAbove && hasBelow
-        ? lineIndex - above <= below - lineIndex
-          ? above
-          : below
-        : hasAbove
-          ? above
-          : below;
-    line = lines[pick]!;
-    lineText = text.slice(line.start, line.end);
-    if (lineText.length === 0) return Math.max(0, Math.min(text.length, line.start));
-  }
+  const line = lines[lineIndex]!;
+  const lineText = text.slice(line.start, line.end);
+  // Línea en blanco (separador entre párrafos o línea vacía): el cursor se
+  // coloca en esa misma línea, igual que al moverse con las flechas, para poder
+  // escribir ahí un texto o párrafo nuevo.
+  if (lineText.length === 0) return Math.max(0, Math.min(text.length, line.start));
   const align = edit.align ?? block.align;
   let lineLeft = block.x;
   if (align === 'center') lineLeft = block.x + (width - line.width) / 2;

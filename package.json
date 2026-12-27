@@ -1,6 +1,6 @@
 {
   "name": "gdo-pdf",
-  "version": "1.11.0",
+  "version": "1.11.1",
   "private": true,
   "description": "GDO PDF — editor de PDF local de Galvanizadora De Occidente. Sin base de datos y con actualizaciones firmadas.",
   "type": "module",
