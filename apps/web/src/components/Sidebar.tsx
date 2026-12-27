@@ -72,19 +72,12 @@ export function Sidebar({ open, onClose }: SidebarProps) {
             {/* El editor de texto es el atractivo principal de la aplicación. */}
             <button
               type="button"
-              className={`side-link side-link-featured ${location.pathname === '/herramientas/edit-text' ? 'is-active' : ''}`}
+              className={`side-link side-link-edit-text ${location.pathname === '/herramientas/edit-text' ? 'is-active' : ''}`}
               onClick={() => go('/herramientas/edit-text')}
               aria-current={location.pathname === '/herramientas/edit-text' ? 'page' : undefined}
-              title="Edita el texto de tu PDF como en Word: el atractivo principal de GDO PDF"
             >
-              <span className="side-link-icon">
-                <FilePenLine size={17} aria-hidden="true" />
-              </span>
-              <span className="side-link-copy">
-                <span>Editor de texto</span>
-                <small>Escribe como en Word</small>
-              </span>
-              <span className="side-tag side-tag-featured">Principal</span>
+              <FilePenLine size={18} aria-hidden="true" />
+              <span>Editor de texto</span>
             </button>
             <button
               type="button"
