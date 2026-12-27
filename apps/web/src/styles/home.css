@@ -592,21 +592,6 @@
   transform: translate(2px, -2px);
 }
 
-/* El editor de texto es el atractivo principal: mismo formato de tarjeta que el
-   resto, pero primero y con un marco azul discreto. */
-.tool-card.is-featured {
-  border-color: var(--blue-border);
-  background: linear-gradient(180deg, #ffffff 0%, var(--blue-softer) 100%);
-}
-
-.tool-card.is-featured:hover {
-  border-color: var(--blue);
-}
-
-.tool-card.is-featured .tool-card-cat {
-  color: var(--blue-ink);
-}
-
 .catalog-empty {
   display: flex;
   flex-direction: column;

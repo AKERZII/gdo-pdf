@@ -108,11 +108,8 @@ function HeroVisual({ file }: { file: CurrentFile | null }) {
 }
 
 function ToolCard({ tool, onOpen }: { tool: ToolDefinition; onOpen: (route: string) => void }) {
-  // El editor de texto es el atractivo principal: se muestra primero y con un
-  // marco azul discreto, sin elementos añadidos sobre la tarjeta normal.
-  const featured = tool.id === 'edit-text';
   return (
-    <button type="button" className={`tool-card ${featured ? 'is-featured' : ''}`} onClick={() => onOpen(tool.route)}>
+    <button type="button" className="tool-card" onClick={() => onOpen(tool.route)}>
       <span className={`tool-icon tint-${tool.tint}`}>
         <ToolIcon name={tool.icon} size={23} />
       </span>
