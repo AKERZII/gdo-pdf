@@ -672,17 +672,18 @@
   display: block;
   margin: 0;
   padding: 0;
-  border: 1px dashed transparent;
-  border-radius: 3px;
+  border: 0;
+  border-radius: 0;
   background: transparent;
   cursor: text;
-  transition: background 0.12s, border-color 0.12s;
 }
 
+/* Los textos originales ya no se manejan por bloques: al pasar el ratón solo
+   cambia el cursor a texto, sin recuadros ni resaltados azules. */
 .text-hit:hover,
 .text-hit:focus-visible {
-  border-color: rgba(0, 99, 179, 0.6);
-  background: rgba(0, 99, 179, 0.09);
+  border: 0;
+  background: transparent;
   outline: none;
 }
 
@@ -690,7 +691,6 @@
    texto; las zonas no se solapan con los huecos entre párrafos ni con márgenes. */
 .text-hit-line {
   padding: 0;
-  border-radius: 2px;
 }
 
 .text-block-editor {
@@ -742,10 +742,11 @@
   z-index: 3;
 }
 
+/* Sin recuadro azul al pasar el ratón por textos ya editados: solo el cursor
+   de texto, como si se escribiera directamente en la hoja. */
 .text-block-preview:hover,
 .text-block-preview:focus-visible {
-  outline: 1.5px dashed var(--blue);
-  outline-offset: 2px;
+  outline: none;
 }
 
 .text-block-deleted {
