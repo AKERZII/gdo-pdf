@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, Menu, dialog, ipcMain, shell, type IpcMainEvent } from 'electron';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, open, rm, writeFile } from 'node:fs/promises';
@@ -160,6 +160,20 @@ function registerIpc(): void {
     event.returnValue = { runtime: 'desktop', platform: PLATFORM, version: app.getVersion() };
   });
 
+  // Controles de ventana propios (la ventana no tiene barra de título del sistema).
+  const windowOf = (event: IpcMainEvent): BrowserWindow | null => BrowserWindow.fromWebContents(event.sender);
+  ipcMain.on('gdo:window:minimize', (event) => windowOf(event)?.minimize());
+  ipcMain.on('gdo:window:toggle-maximize', (event) => {
+    const win = windowOf(event);
+    if (!win) return;
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+  });
+  ipcMain.on('gdo:window:close', (event) => windowOf(event)?.close());
+  ipcMain.on('gdo:window:is-maximized', (event) => {
+    event.returnValue = windowOf(event)?.isMaximized() ?? false;
+  });
+
   ipcMain.handle('gdo:save-file', async (event, payload: unknown) => {
     const data = payload as { suggestedName?: unknown; data?: unknown } | null;
     const suggestedName =
@@ -239,18 +253,10 @@ function createWindow(): void {
     title: APP_NAME,
     autoHideMenuBar: true,
     // Sin barra de título del sistema: la app ocupa toda la ventana. En Windows
-    // y Linux los botones nativos (minimizar, maximizar, cerrar) se superponen
-    // arriba a la derecha sobre la barra superior de la interfaz.
-    titleBarStyle: 'hidden',
-    ...(isMac
-      ? {}
-      : {
-          titleBarOverlay: {
-            color: '#f3f4f6',
-            symbolColor: '#18191b',
-            height: 66,
-          },
-        }),
+    // y Linux la ventana es frameless y los botones de minimizar, maximizar y
+    // cerrar son propios (cuadrados, con efecto al pasar el cursor) sobre la
+    // barra superior de la interfaz. En macOS se conservan los semáforos nativos.
+    ...(isMac ? { titleBarStyle: 'hidden' as const } : { frame: false }),
     webPreferences: {
       preload: join(HERE, 'preload.cjs'),
       contextIsolation: true,
@@ -261,6 +267,13 @@ function createWindow(): void {
   });
 
   mainWindow.once('ready-to-show', () => mainWindow?.show());
+  const notifyMaximized = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('gdo:window:maximized', mainWindow.isMaximized());
+    }
+  };
+  mainWindow.on('maximize', notifyMaximized);
+  mainWindow.on('unmaximize', notifyMaximized);
   mainWindow.on('closed', () => {
     mainWindow = null;
   });

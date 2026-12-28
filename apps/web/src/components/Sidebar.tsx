@@ -131,6 +131,15 @@ export function Sidebar({ open, onClose }: SidebarProps) {
             </span>
             {update?.status === 'update-available' ? <span className="pulse-dot" aria-hidden="true" /> : null}
           </button>
+          <div className="side-signature" title="Desarrollador de GDO PDF">
+            <span className="side-signature-badge" aria-hidden="true">
+              JP
+            </span>
+            <span className="side-signature-copy">
+              <strong>Juan Pablo Garibay Ramírez</strong>
+              <span>Desarrollador Jr.</span>
+            </span>
+          </div>
           <div className="side-privacy">
             <ShieldCheck size={17} aria-hidden="true" />
             <div>

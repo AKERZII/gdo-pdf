@@ -28,14 +28,27 @@
 /* App de escritorio (Electron) sin barra de título del sistema         */
 /* ------------------------------------------------------------------ */
 
-/* La ventana es frameless (titleBarStyle: 'hidden' + titleBarOverlay): se
-   arrastra desde la barra superior o la cabecera de la barra lateral, los
-   controles nativos ocupan la esquina superior derecha (146 px) y los botones
-   de la interfaz quedan excluidos del arrastre. */
+/* La ventana es frameless: se arrastra desde la barra superior o la cabecera
+   de la barra lateral, y los botones de la interfaz quedan excluidos del
+   arrastre. En Windows/Linux los controles de ventana son propios (abajo);
+   en macOS se conservan los semáforos nativos. */
+html.is-desktop {
+  /* Sin barra de scroll de la ventana para que los controles queden pegados al
+     borde derecho real; el desplazamiento con rueda o táctil sigue funcionando. */
+  scrollbar-width: none;
+}
+
+html.is-desktop::-webkit-scrollbar {
+  display: none;
+}
+
 html.is-desktop .topbar {
   -webkit-app-region: drag;
   app-region: drag;
-  padding-right: 158px;
+}
+
+html.is-desktop:not(.is-mac) .topbar {
+  padding-right: 150px;
 }
 
 html.is-desktop .topbar-right > *,
@@ -52,6 +65,62 @@ html.is-desktop .sidebar-head {
 html.is-desktop .sidebar-head button {
   -webkit-app-region: no-drag;
   app-region: no-drag;
+}
+
+/* Controles propios de ventana (Windows/Linux): tres zonas cuadradas de 44×44 px
+   con efecto al pasar el cursor; la de cerrar se pone roja, como en Windows. */
+.window-controls {
+  position: fixed;
+  top: 11px;
+  right: 0;
+  z-index: 60;
+  display: flex;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.window-control-btn {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #3f434a;
+  cursor: default;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.window-control-btn svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.05;
+}
+
+.window-control-btn:hover {
+  background: rgba(24, 25, 27, 0.09);
+  color: #18191b;
+}
+
+.window-control-btn:active {
+  background: rgba(24, 25, 27, 0.16);
+}
+
+.window-control-btn:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+
+.window-control-btn.is-close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+.window-control-btn.is-close:active {
+  background: #c50f1f;
+  color: #ffffff;
 }
 
 /* ------------------------------------------------------------------ */
@@ -374,6 +443,52 @@ html.is-desktop .sidebar-head button {
   margin-bottom: 1px;
   color: #e5e7eb;
   font-size: 11.5px;
+}
+
+/* Firma del desarrollador en el pie de la barra lateral. */
+.side-signature {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 6px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.side-signature-badge {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, rgba(0, 99, 179, 0.9), rgba(238, 28, 60, 0.78));
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.side-signature-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.side-signature-copy strong {
+  overflow: hidden;
+  color: #e5e7eb;
+  font-size: 11px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-signature-copy span {
+  color: #9ca3af;
+  font-size: 10px;
 }
 
 .sidebar-backdrop {

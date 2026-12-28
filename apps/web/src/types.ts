@@ -91,6 +91,14 @@ declare global {
       installUpdate?: (asset: { url: string; sha256: string; size: number }) => Promise<{ started: boolean; path?: string; dryRun?: boolean }>;
       onUpdateProgress?: (callback: (progress: DesktopUpdateProgress) => void) => number;
       offUpdateProgress?: (id: number) => void;
+      /** Controles propios de la ventana (minimizar, maximizar/restaurar y cerrar). */
+      windowControls?: {
+        minimize: () => void;
+        toggleMaximize: () => void;
+        close: () => void;
+        isMaximized: () => boolean;
+        onMaximizedChange: (callback: (maximized: boolean) => void) => () => void;
+      };
     };
   }
 }

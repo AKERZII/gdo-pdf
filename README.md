@@ -17,7 +17,8 @@ La identidad visual parte del logotipo real de GDO (las letras G y D en azul y e
 - ✅ **Cero base de datos**: ni SQL, ni NoSQL, ni almacenamiento de archivos, ni sesiones persistentes.
 - ✅ **Actualizaciones remotas** con manifiesto firmado Ed25519, verificación de firma, comparación semver y activos por plataforma.
 - ✅ **Preparado para escritorio**: runtime detectable (`window.gdoDesktop`), API de actualizaciones por plataforma y guía de empaquetado.
-- ✅ **App de escritorio (Electron)** en `apps/desktop`: ventana sin barra de título del sistema (controles nativos superpuestos), backend local en `127.0.0.1`, diálogo nativo «Guardar como», instancia única e instalador NSIS para Windows (`npm run desktop:dist`).
+- ✅ **Firma del desarrollador**: Juan Pablo Garibay Ramírez — Desarrollador Jr. aparece en el pie de la barra lateral (visible en todas las páginas) y en la línea inferior de la portada.
+- ✅ **App de escritorio (Electron)** en `apps/desktop`: ventana sin barra de título del sistema (controles propios cuadrados de minimizar, maximizar y cerrar con efecto al pasar el cursor), backend local en `127.0.0.1`, diálogo nativo «Guardar como», instancia única e instalador NSIS para Windows (`npm run desktop:dist`).
 - ✅ **Actualización automática** en escritorio: «Actualizar ahora» descarga el instalador desde GitHub Releases, verifica SHA-256 y tamaño, lo instala en silencio y reabre GDO PDF.
 - ⏳ **Firma de código**: pendiente (el instalador aún no lleva Authenticode; ver [`docs/escritorio.md`](docs/escritorio.md)).
 

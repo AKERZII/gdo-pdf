@@ -15,6 +15,7 @@ import App from './App';
 // y permitir arrastrar la ventana desde la barra superior.
 if (typeof window !== 'undefined' && window.gdoDesktop?.runtime === 'desktop') {
   document.documentElement.classList.add('is-desktop');
+  if (window.gdoDesktop.platform === 'macos') document.documentElement.classList.add('is-mac');
 }
 
 createRoot(document.getElementById('root')!).render(

@@ -452,7 +452,10 @@ export function HomePage() {
           </div>
         </div>
         <div className="footer-bottom">
-          <span>© 2026 Galvanizadora De Occidente · GDO PDF · Versión {appVersion}</span>
+          <span>
+            © 2026 Galvanizadora De Occidente · GDO PDF · Versión {appVersion} · Desarrollado por{' '}
+            <strong>Juan Pablo Garibay Ramírez</strong> — Desarrollador Jr.
+          </span>
           <span>
             Inspirado en la idea de Stirling PDF. Proyecto independiente, sin afiliación con Stirling-Tools.
           </span>

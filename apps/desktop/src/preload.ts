@@ -46,4 +46,17 @@ contextBridge.exposeInMainWorld('gdoDesktop', {
   offUpdateProgress: (id: number) => {
     progressListeners.delete(id);
   },
+  windowControls: {
+    minimize: () => ipcRenderer.send('gdo:window:minimize'),
+    toggleMaximize: () => ipcRenderer.send('gdo:window:toggle-maximize'),
+    close: () => ipcRenderer.send('gdo:window:close'),
+    isMaximized: () => ipcRenderer.sendSync('gdo:window:is-maximized') === true,
+    onMaximizedChange: (callback: (maximized: boolean) => void) => {
+      const listener = (_event: unknown, maximized: boolean) => callback(Boolean(maximized));
+      ipcRenderer.on('gdo:window:maximized', listener);
+      return () => {
+        ipcRenderer.removeListener('gdo:window:maximized', listener);
+      };
+    },
+  },
 });
