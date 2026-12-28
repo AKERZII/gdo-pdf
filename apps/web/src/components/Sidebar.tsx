@@ -131,14 +131,9 @@ export function Sidebar({ open, onClose }: SidebarProps) {
             </span>
             {update?.status === 'update-available' ? <span className="pulse-dot" aria-hidden="true" /> : null}
           </button>
-          <div className="side-signature" title="Desarrollador de GDO PDF">
-            <span className="side-signature-badge" aria-hidden="true">
-              JP
-            </span>
-            <span className="side-signature-copy">
-              <strong>Juan Pablo Garibay Ramírez</strong>
-              <span>Desarrollador Jr.</span>
-            </span>
+          <div className="side-signature" title="Créditos de GDO PDF">
+            <span>Desarrollado por:</span>
+            <strong>Juan Pablo Garibay Ramírez — Desarrollador Jr.</strong>
           </div>
         </div>
       </aside>

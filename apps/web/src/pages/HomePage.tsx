@@ -397,7 +397,7 @@ export function HomePage() {
         </div>
         <div className="footer-bottom">
           <span>
-            © 2026 Galvanizadora De Occidente · GDO PDF · Versión {appVersion} · Desarrollado por{' '}
+            © 2026 Galvanizadora De Occidente · GDO PDF · Versión {appVersion} · Desarrollado por:{' '}
             <strong>Juan Pablo Garibay Ramírez</strong> — Desarrollador Jr.
           </span>
           <span>
