@@ -3,15 +3,11 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   ArrowUpRight,
-  Check,
   CheckCircle2,
-  Database,
   FilePenLine,
   FileText,
   LockKeyhole,
-  RefreshCw,
   Search,
-  ShieldCheck,
   Upload,
   X,
 } from 'lucide-react';
@@ -139,7 +135,7 @@ function Step({ number, title, children }: { number: string; title: string; chil
 export function HomePage() {
   const { file, openFirstPdf, openFile, busy, clearFile } = useDocument();
   const { flushIfDirty } = useEditor();
-  const { data: update, appVersion } = useUpdate();
+  const { appVersion } = useUpdate();
   const navigate = useNavigate();
   const location = useLocation();
   const catalogRef = useRef<HTMLElement>(null);
@@ -186,11 +182,6 @@ export function HomePage() {
     }).sort((a, b) => Number(b.id === 'edit-text') - Number(a.id === 'edit-text'));
   }, [category, query]);
 
-  const updateLabel =
-    update?.status === 'update-available'
-      ? `Nueva versión ${update.latestVersion} disponible`
-      : `Versión ${appVersion} · al día`;
-
   return (
     <div className="home">
       <section className="hero">
@@ -204,7 +195,7 @@ export function HomePage() {
             <em>sin salir de tu equipo.</em>
           </h1>
           <p className="hero-lead">
-            Organiza, edita, firma y convierte PDF directamente en el navegador. Sin cuentas, sin subidas y sin base de datos: tus documentos se quedan donde deben.
+            Organiza, edita, firma y convierte PDF directamente en el navegador.
           </p>
 
           {file ? (
@@ -260,10 +251,6 @@ export function HomePage() {
             <li>
               <strong>{TOOLS.length}</strong>
               <span>herramientas PDF</span>
-            </li>
-            <li>
-              <strong>0</strong>
-              <span>archivos almacenados</span>
             </li>
             <li>
               <strong>100 %</strong>
@@ -370,49 +357,6 @@ export function HomePage() {
         </ol>
       </section>
 
-      <section className="privacy-band" aria-labelledby="privacy-title">
-        <div className="privacy-band-copy">
-          <span className="privacy-pill">
-            <ShieldCheck size={15} aria-hidden="true" /> Privacidad por diseño
-          </span>
-          <h2 id="privacy-title">
-            Tu documento
-            <br />
-            <em>no toca un disco.</em>
-          </h2>
-          <p>
-            GDO PDF no tiene base de datos, ni almacenamiento de archivos, ni historial. El servidor solo entrega la aplicación y el manifiesto firmado de actualizaciones; los PDF se procesan en tu navegador.
-          </p>
-          <button type="button" className="btn btn-primary btn-md" onClick={() => void openTool('/actualizaciones')}>
-            <RefreshCw size={16} aria-hidden="true" />
-            {updateLabel}
-          </button>
-        </div>
-
-        <div className="privacy-grid">
-          <div className="privacy-item">
-            <span className="privacy-item-icon"><Database size={20} aria-hidden="true" /></span>
-            <h3>Sin base de datos</h3>
-            <p>No guardamos documentos, usuarios ni historial. No hay nada que filtrar ni que borrar.</p>
-          </div>
-          <div className="privacy-item">
-            <span className="privacy-item-icon"><LockKeyhole size={20} aria-hidden="true" /></span>
-            <h3>Sin cuentas ni cookies de seguimiento</h3>
-            <p>Entras, trabajas y cierras la pestaña. No hay registro, suscripción ni rastreo publicitario.</p>
-          </div>
-          <div className="privacy-item">
-            <span className="privacy-item-icon"><RefreshCw size={20} aria-hidden="true" /></span>
-            <h3>Actualizaciones firmadas</h3>
-            <p>La app comprueba un manifiesto remoto con firma Ed25519. Si la firma no cuadra, no se acepta.</p>
-          </div>
-          <div className="privacy-item">
-            <span className="privacy-item-icon"><Check size={20} aria-hidden="true" /></span>
-            <h3>Listo para escritorio</h3>
-            <p>La misma base web está preparada para envolverse como aplicación de escritorio con autoactualización.</p>
-          </div>
-        </div>
-      </section>
-
       <footer className="site-footer">
         <div className="footer-top">
           <div className="footer-brand">
@@ -420,7 +364,7 @@ export function HomePage() {
               <Brand compact />
             </span>
             <p>
-              Herramienta de documentos de <strong>Galvanizadora De Occidente</strong>. Editor de PDF local, sin base de datos y con actualizaciones verificadas.
+              Herramienta de documentos de <strong>Galvanizadora De Occidente</strong>. Editor de PDF local con actualizaciones verificadas.
             </p>
           </div>
           <div className="footer-col">

@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock3,
-  Database,
   Download,
   FileCheck2,
   LockKeyhole,
@@ -283,10 +282,6 @@ export function UpdatesPage() {
                     <dt>Última comprobación</dt>
                     <dd>{formatDate(data.checkedAt)}</dd>
                   </div>
-                  <div>
-                    <dt>Base de datos</dt>
-                    <dd className="meta-ok"><Database size={15} aria-hidden="true" /> Ninguna</dd>
-                  </div>
                 </dl>
               ) : null}
 
@@ -346,25 +341,6 @@ export function UpdatesPage() {
                 </div>
               </li>
             </ol>
-          </div>
-
-          <div className="panel update-zero-card">
-            <span className="eyebrow">Sin base de datos</span>
-            <div className="zero-stats">
-              <div>
-                <strong>0</strong>
-                <span>documentos guardados</span>
-              </div>
-              <div>
-                <strong>0</strong>
-                <span>cuentas o registros</span>
-              </div>
-              <div>
-                <strong>0</strong>
-                <span>historial de uso</span>
-              </div>
-            </div>
-            <p>La única información que se guarda en memoria es la caché temporal del manifiesto verificado (5 minutos) para no castigar al servidor remoto.</p>
           </div>
 
           <details className="panel config-details">

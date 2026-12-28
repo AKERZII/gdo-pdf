@@ -1,5 +1,5 @@
 import { useLocation, useNavigate } from 'react-router-dom';
-import { FilePenLine, Home, LayoutGrid, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { FilePenLine, Home, LayoutGrid, RefreshCw, X } from 'lucide-react';
 import { Brand } from './Brand';
 import { ToolIcon } from './ToolIcon';
 import { CATEGORY_LABELS, TOOLS } from '../tools/registry';
@@ -139,13 +139,6 @@ export function Sidebar({ open, onClose }: SidebarProps) {
               <strong>Juan Pablo Garibay Ramírez</strong>
               <span>Desarrollador Jr.</span>
             </span>
-          </div>
-          <div className="side-privacy">
-            <ShieldCheck size={17} aria-hidden="true" />
-            <div>
-              <strong>Sin base de datos</strong>
-              <span>Los documentos viven solo en esta pestaña.</span>
-            </div>
           </div>
         </div>
       </aside>
