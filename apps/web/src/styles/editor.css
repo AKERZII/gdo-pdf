@@ -103,7 +103,7 @@
 
 .editor-toolbar {
   position: sticky;
-  top: calc(var(--topbar-h) + 12px);
+  top: 12px;
   z-index: 20;
   display: flex;
   flex-wrap: wrap;
@@ -377,7 +377,7 @@
 
 .editor-inspector {
   position: sticky;
-  top: calc(var(--topbar-h) + 12px);
+  top: 12px;
   display: flex;
   flex-direction: column;
   gap: 14px;

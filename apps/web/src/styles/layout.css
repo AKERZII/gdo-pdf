@@ -760,3 +760,71 @@ html.is-desktop .sidebar-head button {
     padding: 18px 16px 48px;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Sin barra superior en escritorio: solo menú móvil y zona de ventana */
+/* ------------------------------------------------------------------ */
+
+.topbar-mobile {
+  display: none;
+}
+
+@media (max-width: 1024px) {
+  .topbar-mobile {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    height: var(--topbar-h);
+    padding: 0 14px;
+    background: rgba(243, 244, 246, 0.92);
+    border-bottom: 1px solid rgba(20, 20, 22, 0.08);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+
+  .topbar-mobile .topbar-menu {
+    display: grid;
+  }
+
+  .editor-toolbar,
+  .editor-inspector {
+    top: calc(var(--topbar-h) + 12px);
+  }
+}
+
+/* Franja transparente superior para arrastrar la ventana en la app de escritorio
+   (entre la barra lateral y los botones de ventana). */
+.window-drag-strip {
+  display: none;
+}
+
+html.is-desktop:not(.is-mac) .window-drag-strip {
+  display: block;
+  position: fixed;
+  top: 0;
+  left: var(--sidebar-w);
+  right: 132px;
+  height: 44px;
+  z-index: 39;
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+/* En escritorio se reserva la franja de los controles de ventana para que el
+   contenido no quede debajo; el editor ocupa el alto restante bajo esa franja. */
+html.is-desktop:not(.is-mac) .app-main {
+  padding-top: 56px;
+}
+
+html.is-desktop:not(.is-mac) .tool-page.text-editor-page {
+  height: calc(100vh - 58px);
+  height: calc(100dvh - 58px);
+  margin-top: -12px;
+}
+
+html.is-desktop:not(.is-mac) .editor-toolbar,
+html.is-desktop:not(.is-mac) .editor-inspector {
+  top: 56px;
+}
