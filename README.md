@@ -5,7 +5,7 @@ Grises como base, azul y rojo de marca como acentos. Sin base de datos y con act
 
 GDO PDF reúne en una sola aplicación el frontend y el backend bajo la marca **GDO PDF** de **Galvanizadora De Occidente (GDO)**: 14 herramientas para organizar, editar, firmar y convertir documentos. Los PDF se procesan en tu equipo (en la app de escritorio o en el navegador); el servidor no recibe, guarda ni indexa documentos. No hay base de datos, ni cuentas, ni historial.
 
-La identidad visual parte del logotipo real de GDO (las letras G y D en azul y el eslabón O en rojo, tomado de la referencia de la empresa y limpiado como PNG transparente) y lo combina con una interfaz de grises neutros (`#f3f4f6`, `#ffffff`, `#151517`) donde el azul (`#0063b3`) y el rojo (`#ee1c3c`) actúan como colores secundarios. El logotipo se muestra sin caja ni fondo, integrado en la sidebar y el pie de página. El **icono de la app** (acceso directo, ventana de escritorio, instalador y favicon) es un icono tipo documento, al estilo de Office: sobre un cuadrado negro de esquinas redondeadas con resplandores azul y rojo difuminados, una hoja blanca con la esquina superior derecha doblada en rojo se superpone a una segunda hoja azul. En la hoja blanca aparece **PDF** en negrita —**PD** en azul y **F** en rojo, con degradados— sobre tres líneas de texto.
+La identidad visual parte del logotipo real de GDO (las letras G y D en azul y el eslabón O en rojo, tomado de la referencia de la empresa y limpiado como PNG transparente) y lo combina con una interfaz de grises neutros (`#f3f4f6`, `#ffffff`, `#151517`) donde el azul (`#0063b3`) y el rojo (`#ee1c3c`) actúan como colores secundarios. El logotipo se muestra sin caja ni fondo, integrado en la sidebar y el pie de página. El **icono de la app** (acceso directo, ventana de escritorio, instalador y favicon) es minimalista y monocromático: un cuadrado azul profundo (`#06386e`) de esquinas redondeadas con la palabra **PDF** en blanco y negrita, sin recuadros ni elementos adicionales.
 
 ![Inicio de GDO PDF](docs/capturas/inicio.png)
 
@@ -122,10 +122,10 @@ gdo-pdf/
 │  ├─ web/                       # Frontend React + Vite + TypeScript
 │  │  ├─ public/
 │  │  │  ├─ brand/gdo-logo.png   # Logotipo real de GDO (PNG transparente)
-│  │  │  ├─ brand/gdo.ico        # Icono de la app en ICO (hoja blanca, pliegue rojo, PDF azul/rojo)
+│  │  │  ├─ brand/gdo.ico        # Icono de la app en ICO (azul profundo, PDF blanco)
 │  │  │  ├─ fonts/               # Carlito, Caladea y Liberation Sans (sustitutas métricas OFL)
 │  │  │  ├─ demo/ejemplo-informe.pdf
-│  │  │  └─ favicon.png          # Favicon de la app (documento con PDF azul y rojo)
+│  │  │  └─ favicon.png          # Favicon de la app (azul profundo, PDF blanco)
 │  │  └─ src/
 │  │     ├─ components/          # Shell, sidebar, topbar, dropzone, PdfPageCanvas…
 │  │     ├─ context/             # Documento, editor, toasts y actualizaciones
@@ -148,7 +148,7 @@ gdo-pdf/
 │     ├─ src/preload.ts          # window.gdoDesktop + diálogo nativo de guardado
 │     ├─ scripts/build.mjs       # Empaqueta main/preload (backend incluido) con esbuild
 │     ├─ electron-builder.yml    # Instalador NSIS (Windows) y configuración base mac/Linux
-│     └─ build/icon.ico|png      # Icono de la app (documento estilo Office en negro, azul y rojo)
+│     └─ build/icon.ico|png      # Icono de la app (azul profundo con PDF blanco)
 ├─ .github/workflows/desktop.yml # CI: instalador Windows al lanzar el workflow o tag v*
 ├─ scripts/
 │  ├─ deploy-local.ps1           # Compila, configura autoarranque, arranca y crea acceso directo
