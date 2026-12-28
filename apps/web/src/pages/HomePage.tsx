@@ -195,7 +195,7 @@ export function HomePage() {
             <em>sin salir de tu equipo.</em>
           </h1>
           <p className="hero-lead">
-            Organiza, edita, firma y convierte PDF directamente en el navegador.
+            Organiza, edita, firma y convierte PDF directamente en tu equipo.
           </p>
 
           {file ? (
@@ -254,7 +254,7 @@ export function HomePage() {
             </li>
             <li>
               <strong>100 %</strong>
-              <span>en tu navegador</span>
+              <span>en tu equipo</span>
             </li>
           </ul>
         </div>
@@ -346,7 +346,7 @@ export function HomePage() {
         </div>
         <ol className="process-steps">
           <Step number="01" title="Suelta tu PDF">
-            Arrastra el archivo o elige una herramienta primero. El documento se lee en la memoria del navegador y nunca se sube a un servidor.
+            Arrastra el archivo o elige una herramienta primero. El documento se abre directamente en la app y nunca se sube a un servidor.
           </Step>
           <Step number="02" title="Haz los cambios">
             Reordena páginas, estampa una marca de agua, coloca tu firma o convierte a imágenes. Verás el resultado antes de descargar y podrás deshacer en el editor.

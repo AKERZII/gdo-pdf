@@ -21,6 +21,7 @@ import {
   LayoutGrid,
   LoaderCircle,
   Plus,
+  Printer,
   Redo2,
   RotateCcw,
   RotateCw,
@@ -37,6 +38,7 @@ import { useDocument } from '../context/DocumentContext';
 import { useEditor, type EditorPageItem } from '../context/EditorContext';
 import { useToast } from '../context/ToastContext';
 import { formatBytes, isPdfFile, readFileBytes } from '../lib/files';
+import { printOutputFiles } from '../lib/print';
 
 function BlankThumb({ rotation }: { rotation: number }) {
   const landscape = rotation % 180 !== 0;
@@ -170,6 +172,7 @@ function EditorWorkspace() {
   const navigate = useNavigate();
   const addInputRef = useRef<HTMLInputElement>(null);
   const [addingPdf, setAddingPdf] = useState(false);
+  const [printing, setPrinting] = useState(false);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -238,6 +241,24 @@ function EditorWorkspace() {
     await applyChanges({ download: true });
   };
 
+  const handlePrint = async () => {
+    if (!file) return;
+    setPrinting(true);
+    try {
+      const bytes = await applyChanges({ silent: true });
+      if (!bytes) return;
+      await printOutputFiles([{ name: file.name, bytes, mime: 'application/pdf' }]);
+    } catch (error) {
+      notify({
+        title: 'No se pudo imprimir',
+        description: error instanceof Error ? error.message : 'Inténtalo de nuevo.',
+        variant: 'error',
+      });
+    } finally {
+      setPrinting(false);
+    }
+  };
+
   if (!file) return null;
 
   return (
@@ -271,6 +292,9 @@ function EditorWorkspace() {
             onClick={() => void applyChanges()}
           >
             Aplicar cambios
+          </Button>
+          <Button variant="secondary" size="md" loading={printing} icon={<Printer size={17} />} onClick={() => void handlePrint()}>
+            Imprimir
           </Button>
           <Button variant="primary" size="md" loading={isApplying} icon={<Download size={17} />} onClick={() => void handleDownload()}>
             Descargar PDF

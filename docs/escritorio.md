@@ -22,7 +22,7 @@ GDO PDF es la herramienta de documentos de **Galvanizadora De Occidente**. La ve
 apps/desktop/
 ├─ package.json            # workspace @gdo-pdf/desktop (electron + electron-builder + esbuild)
 ├─ electron-builder.yml    # Windows NSIS x64; configuración base macOS/Linux
-├─ build/icon.ico|png      # icono de la app (logotipo real de GDO)
+├─ build/icon.ico|png      # icono de la app (hoja PDF azul con esquina roja de GDO)
 ├─ scripts/build.mjs       # empaqueta main/preload con esbuild (backend incluido)
 └─ src/
    ├─ main.ts              # ventana, servidor Express en 127.0.0.1:0, IPC, seguridad
@@ -36,6 +36,7 @@ apps/desktop/
 - **Seguridad:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, navegación limitada al origen local, ventanas externas solo `https://` en el navegador del sistema, sin webviews.
 - **Actualización automática:** el preload expone `installUpdate`, `onUpdateProgress` y `offUpdateProgress`. El proceso principal descarga el instalador HTTPS del feed firmado, muestra progreso, comprueba tamaño y SHA-256 (si no coincide borra el archivo y cancela) y lanza el instalador NSIS con `/S --updated --force-run`; GDO PDF se cierra y el instalador lo vuelve a abrir. En macOS/Linux el botón queda como descarga manual.
 - **Ventana sin barra de título del sistema:** en Windows/Linux `frame: false` (en macOS se mantiene `titleBarStyle: 'hidden'` con los semáforos nativos). La web añade `is-desktop` (y `is-mac`) a `<html>` al detectar `window.gdoDesktop`. La ventana se arrastra desde la cabecera de la barra lateral (`.sidebar-head`, con el botón de marca como `no-drag`) o desde `.window-drag-strip`, una franja transparente fija de 44 px entre la barra lateral y los controles; el doble clic en esa franja maximiza o restaura. Los controles propios (`.window-controls` en `TopBar.tsx`) son tres botones cuadrados de 44×44 px pegados al borde superior derecho y a todo el alto de la barra superior (reducida a 44 px con `--topbar-h`), con hover gris, cierre en rojo `#e81123` e icono que alterna entre maximizar y restaurar. Se comunican con el proceso principal por IPC (`gdo:window:minimize`, `gdo:window:toggle-maximize`, `gdo:window:close`, `gdo:window:is-maximized` síncrono y evento `gdo:window:maximized` al maximizar/restaurar), expuesto como `window.gdoDesktop.windowControls` desde el preload.
+- **Impresión:** los botones **Imprimir** de cada herramienta y del editor de páginas llaman a `window.print()` sobre un contenedor oculto con las páginas ya renderizadas; Electron abre el diálogo de impresión del sistema con las impresoras instaladas en Windows.
 - **Créditos:** «Desarrollado por: Juan Pablo Garibay Ramírez — Desarrollador Jr.» aparece de forma discreta en el pie de la barra lateral (`.side-signature`, texto pequeño y atenuado, sin insignia) y en la línea inferior de la portada.
 - **Instancia única** y menú de aplicación oculto en Windows/Linux.
 - **Recursos empaquetados:** `resources/web` (web compilada), `resources/updates/feed.json` y `manifest.json`. La clave privada de firma nunca se incluye.

@@ -541,7 +541,7 @@ export function ImagesToPdfTool() {
           <div className="panel tool-side-card">
             <span className="eyebrow">Privacidad</span>
             <h3>Nada sale de tu equipo</h3>
-            <p>Las imágenes se leen y se montan en la memoria del navegador. No hay subida ni almacenamiento temporal.</p>
+            <p>Las imágenes se leen y se montan en tu equipo. No hay subida ni almacenamiento temporal.</p>
           </div>
         </aside>
       </div>

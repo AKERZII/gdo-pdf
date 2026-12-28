@@ -166,7 +166,7 @@ async function uploadedImageToSignature(file: File, removeBackground: boolean): 
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext('2d');
-  if (!context) throw new Error('El navegador no pudo procesar la imagen.');
+  if (!context) throw new Error('No se pudo procesar la imagen.');
   context.drawImage(source, 0, 0, width, height);
   if ('close' in source && typeof source.close === 'function') source.close();
 

@@ -9,7 +9,7 @@ export const CATEGORY_LABELS: Record<ToolCategory, string> = {
 
 export const CATEGORY_DESCRIPTIONS: Record<ToolCategory, string> = {
   organizar: 'Ordena, une, divide y aligera tus documentos.',
-  editar: 'Añade contenido y corrige lo que falta sin salir del navegador.',
+  editar: 'Añade contenido y corrige lo que falta sin salir de la app.',
   firmar: 'Estampa tu firma en la página exacta.',
   convertir: 'Lleva tus documentos a imágenes, texto o de vuelta a PDF.',
 };

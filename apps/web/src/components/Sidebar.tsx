@@ -1,5 +1,5 @@
 import { useLocation, useNavigate } from 'react-router-dom';
-import { FilePenLine, Home, LayoutGrid, RefreshCw, X } from 'lucide-react';
+import { FilePenLine, Home, RefreshCw, X } from 'lucide-react';
 import { Brand } from './Brand';
 import { ToolIcon } from './ToolIcon';
 import { CATEGORY_LABELS, TOOLS } from '../tools/registry';
@@ -79,16 +79,6 @@ export function Sidebar({ open, onClose }: SidebarProps) {
               <FilePenLine size={18} aria-hidden="true" />
               <span>Editor de texto</span>
             </button>
-            <button
-              type="button"
-              className={`side-link ${location.pathname === '/editor' ? 'is-active' : ''}`}
-              onClick={() => go('/editor')}
-              aria-current={location.pathname === '/editor' ? 'page' : undefined}
-            >
-              <LayoutGrid size={18} aria-hidden="true" />
-              <span>Editor de páginas</span>
-              <span className="side-tag">Beta</span>
-            </button>
           </nav>
 
           <div className="side-section-label">Herramientas</div>
@@ -96,7 +86,7 @@ export function Sidebar({ open, onClose }: SidebarProps) {
             {CATEGORY_ORDER.map((category) => (
               <div key={category} className="side-group">
                 <span className="side-group-title">{CATEGORY_LABELS[category]}</span>
-                {TOOLS.filter((tool) => tool.category === category && tool.id !== 'editor' && tool.id !== 'edit-text').map((tool) => {
+                {TOOLS.filter((tool) => tool.category === category && tool.id !== 'edit-text').map((tool) => {
                   const active = location.pathname === tool.route;
                   return (
                     <button

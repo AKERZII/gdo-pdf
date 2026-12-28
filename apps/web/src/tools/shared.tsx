@@ -9,6 +9,7 @@ import {
   FileText,
   FolderOpen,
   LoaderCircle,
+  Printer,
   RotateCcw,
   X,
 } from 'lucide-react';
@@ -17,6 +18,7 @@ import { Button, ProgressBar } from '../components/Button';
 import { PdfPageCanvas } from '../components/PdfPageCanvas';
 import { usePdfJs } from '../hooks/usePdfJs';
 import { downloadBytes, formatBytes } from '../lib/files';
+import { printOutputFiles } from '../lib/print';
 import { zipOutputFiles } from '../lib/pdf/convert';
 
 export interface ToolResult {
@@ -216,11 +218,12 @@ export function ResultPanel({
 }) {
   const navigate = useNavigate();
   const [zipBusy, setZipBusy] = useState(false);
-  const [zipError, setZipError] = useState<string | null>(null);
+  const [printBusy, setPrintBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const single = result.files.length === 1 ? result.files[0]! : null;
 
   const download = async () => {
-    setZipError(null);
+    setActionError(null);
     if (single) {
       downloadBytes(single.bytes, single.name, single.mime);
       return;
@@ -230,9 +233,21 @@ export function ResultPanel({
       const zipped = await zipOutputFiles(result.files);
       downloadBytes(zipped, result.zipName, 'application/zip');
     } catch (error) {
-      setZipError(error instanceof Error ? error.message : 'No se pudo crear el ZIP.');
+      setActionError(error instanceof Error ? error.message : 'No se pudo crear el ZIP.');
     } finally {
       setZipBusy(false);
+    }
+  };
+
+  const print = async () => {
+    setActionError(null);
+    setPrintBusy(true);
+    try {
+      await printOutputFiles(result.files);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'No se pudo preparar la impresión.');
+    } finally {
+      setPrintBusy(false);
     }
   };
 
@@ -268,7 +283,7 @@ export function ResultPanel({
           </p>
         ) : null}
 
-        {zipError ? <ErrorBanner message={zipError} /> : null}
+        {actionError ? <ErrorBanner message={actionError} /> : null}
 
         <div className="result-actions">
           <Button
@@ -279,6 +294,9 @@ export function ResultPanel({
             onClick={() => void download()}
           >
             {single ? `Descargar ${single.name}` : `Descargar todo (${result.files.length} archivos · ZIP)`}
+          </Button>
+          <Button variant="secondary" size="lg" loading={printBusy} icon={<Printer size={18} />} onClick={() => void print()}>
+            Imprimir
           </Button>
           {result.openInEditor ? (
             <Button variant="dark" size="lg" icon={<ArrowRight size={18} />} iconAfter={null} onClick={() => navigate('/editor')}>
@@ -291,7 +309,7 @@ export function ResultPanel({
         </div>
 
         <p className="result-privacy">
-          <Check size={14} aria-hidden="true" /> El archivo se generó en tu navegador. Nada se envió ni se guardó en un servidor.
+          <Check size={14} aria-hidden="true" /> El archivo se generó en tu equipo. Nada se envió ni se guardó en un servidor.
         </p>
 
         {result.files.length > 1 && result.files.length <= 8 ? (

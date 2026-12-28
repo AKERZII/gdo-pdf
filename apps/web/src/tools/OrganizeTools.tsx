@@ -56,7 +56,7 @@ import {
 function EmptyFileState({ onFiles, busy }: { onFiles: (files: File[]) => void; busy: boolean }) {
   return (
     <div className="panel empty-file-panel">
-      <FileDropzone onFiles={onFiles} disabled={busy} title="Empieza con un PDF" hint="Se abre en tu navegador y se queda ahí." />
+      <FileDropzone onFiles={onFiles} disabled={busy} title="Empieza con un PDF" hint="Se abre en la app y se queda ahí." />
     </div>
   );
 }
@@ -272,7 +272,7 @@ export function MergeTool() {
             <ul className="check-list">
               <li><Check size={16} aria-hidden="true" /> Se conserva el tamaño y la orientación de cada página.</li>
               <li><Check size={16} aria-hidden="true" /> Los archivos originales no se modifican.</li>
-              <li><Check size={16} aria-hidden="true" /> Todo ocurre en la memoria del navegador.</li>
+              <li><Check size={16} aria-hidden="true" /> Todo ocurre localmente, en tu equipo.</li>
             </ul>
           </div>
         </aside>

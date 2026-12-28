@@ -326,7 +326,7 @@ export async function prepareImageFile(file: File): Promise<PreparedImage> {
   const context = canvas.getContext('2d');
   if (!context) {
     release();
-    throw new Error('El navegador no pudo procesar la imagen.');
+    throw new Error('No se pudo procesar la imagen.');
   }
   context.drawImage(source, 0, 0, width, height);
   release();
