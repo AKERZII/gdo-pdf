@@ -135,9 +135,9 @@ const fonts = {
   );
 
   const cards = [
-    { label: 'Ingresos', value: '1,84 M €', delta: '+12,4 %', color: C.teal, soft: C.tealSoft },
-    { label: 'Clientes activos', value: '4.210', delta: '+8,1 %', color: C.accent, soft: C.accentSoft },
-    { label: 'Satisfacción', value: '4,7 / 5', delta: '+0,3 pts', color: C.gold, soft: C.goldSoft },
+    { label: 'Ingresos (MXN)', value: '$1.84 M', delta: '+12.4 %', color: C.teal, soft: C.tealSoft },
+    { label: 'Clientes activos', value: '4,210', delta: '+8.1 %', color: C.accent, soft: C.accentSoft },
+    { label: 'Satisfacción', value: '4.7 / 5', delta: '+0.3 pts', color: C.gold, soft: C.goldSoft },
   ];
   const cardW = (W - M * 2 - 24) / 3;
   cards.forEach((card, index) => {
@@ -185,7 +185,7 @@ const fonts = {
 {
   const page = pdf.addPage([W, H]);
   header(page, fonts, 'Detalle por área', 3);
-  let y = paragraph(page, 'Cifras auditadas a cierre del 31 de diciembre. Los importes están expresados en miles de euros.', {
+  let y = paragraph(page, 'Cifras auditadas a cierre del 31 de diciembre. Los importes están expresados en miles de pesos mexicanos (MXN).', {
     x: M, y: H - 166, width: W - M * 2, font: fonts.body, size: 10.5, color: C.muted,
   });
   y -= 22;
@@ -197,13 +197,13 @@ const fonts = {
     { label: 'Variación', x: M + 386, w: 100 },
   ];
   const rows = [
-    ['Firma electrónica', '148', '612', '+18,2 %'],
-    ['Gestión documental', '96', '438', '+9,6 %'],
-    ['Automatización', '37', '291', '+14,0 %'],
-    ['Consultoría applied', '22', '167', '+3,1 %'],
-    ['Soporte y formación', '—', '128', '-2,4 %'],
-    ['Archivo y custodia', '18', '204', '+6,8 %'],
-    ['Total', '321', '1.840', '+12,4 %'],
+    ['Firma electrónica', '148', '612', '+18.2 %'],
+    ['Gestión documental', '96', '438', '+9.6 %'],
+    ['Automatización', '37', '291', '+14.0 %'],
+    ['Consultoría aplicada', '22', '167', '+3.1 %'],
+    ['Soporte y formación', '—', '128', '-2.4 %'],
+    ['Archivo y custodia', '18', '204', '+6.8 %'],
+    ['Total', '321', '1,840', '+12.4 %'],
   ];
   page.drawRectangle({ x: M, y: y - 30, width: W - M * 2, height: 34, color: C.ink });
   columns.forEach((col) => page.drawText(col.label.toUpperCase(), { x: col.x, y: y - 19, size: 7.5, font: fonts.bold, color: C.white }));

@@ -167,7 +167,8 @@ export function createApp(options: CreateAppOptions): express.Express {
           const normalized = filePath.replace(/\\/g, '/');
           if (normalized.includes('/assets/')) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-          } else if (normalized.endsWith('.html')) {
+          } else if (normalized.endsWith('.html') || normalized.includes('/demo/')) {
+            // El HTML y el PDF de ejemplo cambian entre versiones: revalidar siempre con ETag.
             res.setHeader('Cache-Control', 'no-cache');
           } else {
             res.setHeader('Cache-Control', 'public, max-age=3600');
