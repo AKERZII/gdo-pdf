@@ -67,14 +67,17 @@ html.is-desktop .sidebar-head button {
   app-region: no-drag;
 }
 
-/* Controles propios de ventana (Windows/Linux): tres zonas cuadradas de 44×44 px
-   con efecto al pasar el cursor; la de cerrar se pone roja, como en Windows. */
+/* Controles propios de ventana (Windows/Linux), estilo Firefox/Windows: tres
+   zonas cuadradas de 44×44 px pegadas al borde superior derecho que ocupan todo
+   el alto de la barra superior (44 px), con efecto al pasar el cursor; la de
+   cerrar se pone roja, como en Windows. */
 .window-controls {
   position: fixed;
-  top: 11px;
+  top: 0;
   right: 0;
   z-index: 60;
   display: flex;
+  height: var(--topbar-h);
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
