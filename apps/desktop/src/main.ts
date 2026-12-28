@@ -228,6 +228,7 @@ function registerIpc(): void {
 }
 
 function createWindow(): void {
+  const isMac = process.platform === 'darwin';
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 940,
@@ -237,6 +238,19 @@ function createWindow(): void {
     backgroundColor: '#f3f4f6',
     title: APP_NAME,
     autoHideMenuBar: true,
+    // Sin barra de título del sistema: la app ocupa toda la ventana. En Windows
+    // y Linux los botones nativos (minimizar, maximizar, cerrar) se superponen
+    // arriba a la derecha sobre la barra superior de la interfaz.
+    titleBarStyle: 'hidden',
+    ...(isMac
+      ? {}
+      : {
+          titleBarOverlay: {
+            color: '#f3f4f6',
+            symbolColor: '#18191b',
+            height: 66,
+          },
+        }),
     webPreferences: {
       preload: join(HERE, 'preload.cjs'),
       contextIsolation: true,

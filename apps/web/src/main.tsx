@@ -10,6 +10,13 @@ import '@fontsource/caveat/700.css';
 import './styles/index.css';
 import App from './App';
 
+// En la app de escritorio (Electron) la ventana no tiene barra de título del
+// sistema: se marca el documento para reservar el hueco de los botones nativos
+// y permitir arrastrar la ventana desde la barra superior.
+if (typeof window !== 'undefined' && window.gdoDesktop?.runtime === 'desktop') {
+  document.documentElement.classList.add('is-desktop');
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

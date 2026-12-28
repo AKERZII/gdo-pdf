@@ -25,6 +25,36 @@
 }
 
 /* ------------------------------------------------------------------ */
+/* App de escritorio (Electron) sin barra de título del sistema         */
+/* ------------------------------------------------------------------ */
+
+/* La ventana es frameless (titleBarStyle: 'hidden' + titleBarOverlay): se
+   arrastra desde la barra superior o la cabecera de la barra lateral, los
+   controles nativos ocupan la esquina superior derecha (146 px) y los botones
+   de la interfaz quedan excluidos del arrastre. */
+html.is-desktop .topbar {
+  -webkit-app-region: drag;
+  app-region: drag;
+  padding-right: 158px;
+}
+
+html.is-desktop .topbar-right > *,
+html.is-desktop .topbar button {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+html.is-desktop .sidebar-head {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+html.is-desktop .sidebar-head button {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* ------------------------------------------------------------------ */
 /* Sidebar                                                             */
 /* ------------------------------------------------------------------ */
 
