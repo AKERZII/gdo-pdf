@@ -22,7 +22,7 @@ GDO PDF es la herramienta de documentos de **Galvanizadora De Occidente**. La ve
 apps/desktop/
 ├─ package.json            # workspace @gdo-pdf/desktop (electron + electron-builder + esbuild)
 ├─ electron-builder.yml    # Windows NSIS x64; configuración base macOS/Linux
-├─ build/icon.ico|png      # icono de la app (fondo negro, PDF con PD en azul y F en rojo)
+├─ build/icon.ico|png      # icono de la app (documento estilo Office: negro, hoja blanca, pliegue rojo, PDF azul/rojo)
 ├─ scripts/build.mjs       # empaqueta main/preload con esbuild (backend incluido)
 └─ src/
    ├─ main.ts              # ventana, servidor Express en 127.0.0.1:0, IPC, seguridad
