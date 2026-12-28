@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { FileText, LockKeyhole, Menu, RefreshCw, X } from 'lucide-react';
+import { FileText, Home, Menu, RefreshCw, X } from 'lucide-react';
+import { ToolIcon } from './ToolIcon';
 import { findTool } from '../tools/registry';
 import { useDocument } from '../context/DocumentContext';
-import { useUpdate } from '../context/UpdateContext';
 import { useEditor } from '../context/EditorContext';
 import { formatBytes } from '../lib/files';
 
@@ -12,7 +12,6 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
   const navigate = useNavigate();
   const { file, clearFile } = useDocument();
   const { flushIfDirty } = useEditor();
-  const { data: update, loading, error, appVersion } = useUpdate();
   const windowControls =
     typeof window !== 'undefined' && window.gdoDesktop?.runtime === 'desktop' && window.gdoDesktop.platform !== 'macos'
       ? window.gdoDesktop.windowControls
@@ -25,22 +24,26 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
     return windowControls.onMaximizedChange(setMaximized);
   }, [windowControls]);
 
+  // Contexto de la página: icono y título, sin duplicar la marca de la barra lateral.
   let title = 'Inicio';
-  if (location.pathname === '/editor') title = 'Editor de páginas';
-  else if (location.pathname === '/actualizaciones') title = 'Actualizaciones';
-  else if (location.pathname.startsWith('/herramientas/')) {
+  let icon: ReactNode = <Home size={14} aria-hidden="true" />;
+  let tint = 'blue';
+  if (location.pathname === '/editor') {
+    title = 'Editor de páginas';
+    icon = <ToolIcon name="LayoutGrid" size={14} />;
+    tint = 'orange';
+  } else if (location.pathname === '/actualizaciones') {
+    title = 'Actualizaciones';
+    icon = <RefreshCw size={14} aria-hidden="true" />;
+    tint = 'blue';
+  } else if (location.pathname.startsWith('/herramientas/')) {
     const tool = findTool(location.pathname.split('/')[2]);
     title = tool?.name ?? 'Herramienta';
+    if (tool) {
+      icon = <ToolIcon name={tool.icon} size={14} />;
+      tint = tool.tint;
+    }
   }
-
-  const updateLabel = loading && !update
-    ? 'Comprobando…'
-    : update?.status === 'update-available'
-      ? `Nueva ${update.latestVersion}`
-      : error
-        ? 'Sin conexión'
-        : `v${appVersion}`;
-  const updateClass = update?.status === 'update-available' ? 'has-update' : error ? 'has-error' : 'is-current';
 
   const handleClear = async () => {
     if (!file) return;
@@ -64,9 +67,8 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
           <Menu size={21} />
         </button>
         <div className="topbar-title">
-          <span className="topbar-eyebrow">GDO PDF</span>
-          <span className="topbar-sep" aria-hidden="true">
-            /
+          <span className={`topbar-icon tint-${tint}`} aria-hidden="true">
+            {icon}
           </span>
           <span className="topbar-heading">{title}</span>
         </div>
@@ -87,25 +89,6 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
             </button>
           </div>
         ) : null}
-
-        <span className="local-pill" title="Los documentos se procesan en tu navegador; el servidor no los recibe ni los guarda.">
-          <LockKeyhole size={14} aria-hidden="true" />
-          <span>Local</span>
-        </span>
-
-        <button
-          type="button"
-          className={`version-pill ${updateClass}`}
-          onClick={async () => {
-            const ok = await flushIfDirty();
-            if (ok) navigate('/actualizaciones');
-          }}
-          aria-label={`Estado de actualizaciones: ${updateLabel}. Ir a actualizaciones.`}
-        >
-          <RefreshCw size={14} aria-hidden="true" className={loading ? 'spin' : ''} />
-          <span>{updateLabel}</span>
-          <i aria-hidden="true" />
-        </button>
       </div>
 
       {windowControls ? (

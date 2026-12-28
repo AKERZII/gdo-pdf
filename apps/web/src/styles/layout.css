@@ -512,31 +512,29 @@ html.is-desktop .sidebar-head button {
 .topbar-title {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-width: 0;
-  font-size: 13px;
 }
 
-.topbar-eyebrow {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.topbar-sep {
-  color: var(--line-strong);
+/* Icono de contexto de la página en la barra superior (sustituye al antiguo
+   «GDO PDF / Título» y a las píldoras de Local y versión). */
+.topbar-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
 }
 
 .topbar-heading {
   overflow: hidden;
+  color: var(--ink-900);
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 700;
-  color: var(--text);
 }
 
 .topbar-right {
@@ -544,6 +542,10 @@ html.is-desktop .sidebar-head button {
   align-items: center;
   gap: 9px;
   min-width: 0;
+}
+
+.topbar-right:empty {
+  display: none;
 }
 
 .file-chip {
