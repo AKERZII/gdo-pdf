@@ -11,40 +11,33 @@ import {
 import { detectRuntime, getHealth, isAbortError, checkUpdates, type RuntimeInfo } from '../lib/api';
 import type { UpdateCheckResponse } from '../types';
 
-interface UpdateState {
-  loading: boolean;
+interface UpdateContextValue {
   data: UpdateCheckResponse | null;
-  error: string | null;
   runtime: RuntimeInfo;
   appVersion: string;
-  backendOnline: boolean;
-}
-
-interface UpdateContextValue extends UpdateState {
-  refresh: () => Promise<void>;
 }
 
 const UpdateContext = createContext<UpdateContextValue | null>(null);
 
 const FALLBACK_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.0';
 
+/**
+ * Comprueba en segundo plano si hay una versión nueva. No muestra nada por sí solo:
+ * el único aviso visible es la barra superior de `UpdateBanner`, que solo aparece
+ * cuando el manifiesto firmado anuncia una versión más reciente con paquete disponible.
+ */
 export function UpdateProvider({ children }: { children: ReactNode }) {
   const runtime = useMemo(() => detectRuntime(), []);
-  const [state, setState] = useState<UpdateState>({
-    loading: true,
+  const [state, setState] = useState<UpdateContextValue>({
     data: null,
-    error: null,
     runtime,
     appVersion: FALLBACK_VERSION,
-    backendOnline: false,
   });
   const requestId = useRef(0);
-  const stateRef = useRef(state);
-  stateRef.current = state;
+  const lastCheckedAt = useRef(0);
 
   const refresh = useCallback(async () => {
     const id = ++requestId.current;
-    setState((current) => ({ ...current, loading: true, error: null }));
     const controller = new AbortController();
     try {
       const [healthResult, updateResult] = await Promise.allSettled([
@@ -54,26 +47,17 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       if (id !== requestId.current) return;
 
       const health = healthResult.status === 'fulfilled' ? healthResult.value : null;
+      lastCheckedAt.current = Date.now();
       if (updateResult.status === 'fulfilled') {
-        setState((current) => ({
-          ...current,
-          loading: false,
-          data: updateResult.value,
-          error: null,
-          runtime,
-          appVersion: updateResult.value.currentVersion,
-          backendOnline: true,
-        }));
+        const data = updateResult.value;
+        setState({ data, runtime, appVersion: data.currentVersion });
       } else {
         const reason = updateResult.reason;
         if (isAbortError(reason)) return;
         setState((current) => ({
-          ...current,
-          loading: false,
-          data: null,
-          error: reason instanceof Error ? reason.message : 'No se pudo comprobar la actualización.',
+          data: current.data,
+          runtime,
           appVersion: health?.version ?? current.appVersion,
-          backendOnline: health !== null,
         }));
       }
     } finally {
@@ -85,11 +69,8 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     void refresh();
     const interval = window.setInterval(() => void refresh(), 6 * 60 * 60 * 1000);
     const onFocus = () => {
-      const latest = stateRef.current;
-      if (document.visibilityState === 'visible' && !latest.loading) {
-        // Revalidación silenciosa al volver a la pestaña solo si los datos tienen más de 30 min.
-        const checkedAt = latest.data?.checkedAt ? Date.parse(latest.data.checkedAt) : 0;
-        if (Date.now() - checkedAt > 30 * 60 * 1000) void refresh();
+      if (document.visibilityState === 'visible' && Date.now() - lastCheckedAt.current > 30 * 60 * 1000) {
+        void refresh();
       }
     };
     window.addEventListener('focus', onFocus);
@@ -99,7 +80,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     };
   }, [refresh]);
 
-  const value = useMemo<UpdateContextValue>(() => ({ ...state, refresh }), [state, refresh]);
+  const value = useMemo<UpdateContextValue>(() => state, [state]);
 
   return <UpdateContext.Provider value={value}>{children}</UpdateContext.Provider>;
 }

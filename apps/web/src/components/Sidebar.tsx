@@ -1,11 +1,10 @@
 import { useLocation, useNavigate } from 'react-router-dom';
-import { FilePenLine, Home, RefreshCw, X } from 'lucide-react';
+import { FilePenLine, Home, X } from 'lucide-react';
 import { Brand } from './Brand';
 import { ToolIcon } from './ToolIcon';
 import { CATEGORY_LABELS, TOOLS } from '../tools/registry';
 import type { ToolCategory } from '../types';
 import { useEditor } from '../context/EditorContext';
-import { useUpdate } from '../context/UpdateContext';
 import { useDocument } from '../context/DocumentContext';
 
 interface SidebarProps {
@@ -19,7 +18,6 @@ export function Sidebar({ open, onClose }: SidebarProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const { flushIfDirty } = useEditor();
-  const { data: update, appVersion, runtime } = useUpdate();
   const { clearFile } = useDocument();
 
   const go = async (to: string) => {
@@ -36,13 +34,6 @@ export function Sidebar({ open, onClose }: SidebarProps) {
     if (!ok) return;
     onClose();
     navigate('/');
-  };
-
-  const handleUpdates = async () => {
-    const ok = await flushIfDirty();
-    if (!ok) return;
-    onClose();
-    navigate('/actualizaciones');
   };
 
   return (
@@ -109,18 +100,6 @@ export function Sidebar({ open, onClose }: SidebarProps) {
         </div>
 
         <div className="sidebar-foot">
-          <button type="button" className="side-update" onClick={handleUpdates}>
-            <span className="side-update-icon">
-              <RefreshCw size={16} aria-hidden="true" />
-            </span>
-            <span className="side-update-copy">
-              <strong>Actualizaciones</strong>
-              <span>
-                {update?.status === 'update-available' ? `Nueva versión ${update.latestVersion}` : `Versión ${appVersion} · ${runtime.runtime === 'web' ? 'web' : 'escritorio'}`}
-              </span>
-            </span>
-            {update?.status === 'update-available' ? <span className="pulse-dot" aria-hidden="true" /> : null}
-          </button>
           <div className="side-signature" title="Créditos de GDO PDF">
             <span>Desarrollado por:</span>
             <strong>Juan Pablo Garibay Ramírez — Desarrollador Jr.</strong>

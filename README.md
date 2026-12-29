@@ -1,7 +1,7 @@
 # GDO PDF
 
 **Editor de PDF local de Galvanizadora De Occidente.**  
-Grises como base, azul y rojo de marca como acentos. Sin base de datos y con actualizaciones firmadas.
+Grises como base, azul y rojo de marca como acentos. Sin base de datos y con actualizaciones firmadas que no piden permisos de administrador.
 
 GDO PDF reúne en una sola aplicación el frontend y el backend bajo la marca **GDO PDF** de **Galvanizadora De Occidente (GDO)**: 14 herramientas para organizar, editar, firmar y convertir documentos. Los PDF se procesan en tu equipo (en la app de escritorio o en el navegador); el servidor no recibe, guarda ni indexa documentos. No hay base de datos, ni cuentas, ni historial.
 
@@ -15,19 +15,19 @@ La identidad visual parte del logotipo real de GDO (las letras G y D en azul y e
 - ✅ **Backend propio** (Node + Express + TypeScript): salud, actualizaciones firmadas y servicio de la web compilada.
 - ✅ **14 herramientas reales** que producen PDF, imágenes, texto o ZIP descargables.
 - ✅ **Cero base de datos**: ni SQL, ni NoSQL, ni almacenamiento de archivos, ni sesiones persistentes.
-- ✅ **Actualizaciones remotas** con manifiesto firmado Ed25519, verificación de firma, comparación semver y activos por plataforma.
+- ✅ **Actualizaciones remotas** con manifiesto firmado Ed25519, verificación de firma, comparación semver y activos por plataforma. La app no tiene página ni tarjeta de actualizaciones: solo muestra una barra en la parte superior cuando hay una versión nueva disponible, con el botón **Actualizar ahora** para dar un clic e instalar.
 - ✅ **Preparado para escritorio**: runtime detectable (`window.gdoDesktop`), API de actualizaciones por plataforma y guía de empaquetado.
-- **Sin barra superior:** en escritorio (ventanas de 1025 px o más) la página empieza directamente arriba; se eliminó toda la franja superior (panecillo, icono y título, chip del documento, «Local» y versión). El documento activo se gestiona desde Inicio («Documento activo»: subir otro o quitar archivo) y la versión/Actualizaciones desde la barra lateral. En móvil o tableta queda solo un botón de menú para abrir la barra lateral. En la app de escritorio, los controles de ventana ocupan la esquina superior derecha sobre una franja transparente que también sirve para arrastrar la ventana.
+- **Sin barra superior:** en escritorio (ventanas de 1025 px o más) la página empieza directamente arriba; se eliminó toda la franja superior (panecillo, icono y título, chip del documento, «Local» y versión). El documento activo se gestiona desde Inicio («Documento activo»: subir otro o quitar archivo), la versión aparece en el pie de la portada y, solo si hay una versión nueva, se muestra una barra en la parte superior con «Actualizar ahora». En móvil o tableta queda solo un botón de menú para abrir la barra lateral. En la app de escritorio, los controles de ventana ocupan la esquina superior derecha sobre una franja transparente que también sirve para arrastrar la ventana.
 - **Créditos del desarrollador**: «Desarrollado por: Juan Pablo Garibay Ramírez — Desarrollador Jr.» aparece de forma discreta en el pie de la barra lateral (en todas las páginas) y en la línea inferior de la portada.
-- ✅ **App de escritorio (Electron)** en `apps/desktop`: ventana sin barra de título del sistema (controles propios cuadrados de minimizar, maximizar y cerrar con efecto al pasar el cursor), backend local en `127.0.0.1`, diálogo nativo «Guardar como», instancia única e instalador NSIS para Windows (`npm run desktop:dist`).
-- ✅ **Actualización automática** en escritorio: «Actualizar ahora» descarga el instalador desde GitHub Releases, verifica SHA-256 y tamaño, lo instala en silencio y reabre GDO PDF.
+- ✅ **App de escritorio (Electron)** en `apps/desktop`: ventana sin barra de título del sistema (controles propios cuadrados de minimizar, maximizar y cerrar con efecto al pasar el cursor), backend local en `127.0.0.1`, diálogo nativo «Guardar como», instancia única e instalador NSIS por usuario para Windows (`npm run desktop:dist`), que se instala en `%LOCALAPPDATA%\Programs` sin pedir permisos de administrador.
+- ✅ **Actualización automática** en escritorio: cuando hay una versión nueva aparece una barra en la parte superior; al pulsar «Actualizar ahora» se descarga el instalador desde GitHub Releases, se verifica SHA-256 y tamaño, se instala en silencio (por usuario, sin UAC) y se reabre GDO PDF.
 - ⏳ **Firma de código**: pendiente (el instalador aún no lleva Authenticode; ver [`docs/escritorio.md`](docs/escritorio.md)).
 
 | Inicio | Editor de páginas |
 | --- | --- |
 | ![Inicio](docs/capturas/inicio.png) | ![Editor](docs/capturas/editor.png) |
-| **Marca de agua** | **Actualizaciones** |
-| ![Marca de agua](docs/capturas/marca-de-agua.png) | ![Actualizaciones](docs/capturas/actualizaciones.png) |
+| **Marca de agua** | **Icono de la app** |
+| ![Marca de agua](docs/capturas/marca-de-agua.png) | ![Icono de la app](apps/desktop/build/icon.png) |
 | **Editar texto** | **Editar texto · resultado** |
 | ![Editar texto](docs/capturas/editar-texto.png) | ![Resultado de editar texto](docs/capturas/editar-texto-resultado.png) |
 
@@ -132,7 +132,7 @@ gdo-pdf/
 │  │     ├─ hooks/               # usePdfJs
 │  │     ├─ lib/pdf/             # Motor pdf-lib + PDF.js: engine, convert, render, rangos, extracción/maquetación/eliminación de texto
 │  │     ├─ lib/print.ts         # Preparación de la impresión (páginas, imágenes o texto) para el diálogo del sistema
-│  │     ├─ pages/               # Inicio, Editor, Herramienta, Actualizaciones
+│  │     ├─ pages/               # Inicio, Editor y Herramienta
 │  │     ├─ tools/               # Implementación de las 14 herramientas (incluido el editor)
 │  │     └─ styles/              # Tokens y CSS por capas (sin framework CSS)
 │  └─ server/                    # Backend Express + TypeScript
@@ -195,7 +195,7 @@ El flujo está implementado de extremo a extremo:
 
 1. El feed remoto es un sobre `{ payload, signature, keyId }`. La firma Ed25519 cubre el `payload` canonicalizado (claves ordenadas recursivamente).
 2. El servidor descarga el feed (o lee `updates/feed.json` en modo demo), valida el esquema, verifica la firma con la clave pública configurada y solo entonces compara versiones semver.
-3. La UI muestra versión instalada, última publicada, notas, clave, origen y última comprobación. Si hay una versión nueva, ofrece recargar (web) o el paquete de la plataforma (escritorio).
+3. La app comprueba en silencio: si está al día (o falla la red) no muestra nada. Solo cuando hay una versión nueva disponible con paquete aparece una barra en la parte superior con el aviso «Nueva versión X disponible» y el botón **Actualizar ahora** (en web recarga la página; en escritorio descarga, verifica e instala el paquete de la plataforma sin pedir permisos de administrador).
 4. La respuesta se cachea en memoria 5 minutos. No se guarda nada en disco ni en base de datos.
 5. Cualquier firma inválida, URL de descarga sin HTTPS (salvo `localhost` en desarrollo) o manifiesto malformado se rechaza.
 
@@ -268,10 +268,10 @@ npm run desktop:dist   # genera apps/desktop/release/GDO-PDF-Setup-1.0.0.exe
 ```
 
 - Arranca Express dentro del proceso principal en `127.0.0.1` con un puerto libre (nunca queda expuesto a la red) y carga la web compilada.
-- Inyecta `window.gdoDesktop = { runtime: 'desktop', platform, version }`, por lo que Actualizaciones muestra «Escritorio · Windows».
+- Inyecta `window.gdoDesktop = { runtime: 'desktop', platform, version }`, por lo que la app consulta `/api/updates/check` con `runtime=desktop` y su versión instalada.
 - Los botones de descarga usan el diálogo nativo **Guardar como** (`dialog.showSaveDialog`); en web se mantiene la descarga del navegador.
 - Seguridad: `contextIsolation`, `sandbox`, sin `nodeIntegration`, navegación restringida al origen local y enlaces externos abiertos fuera de la app.
-- La pantalla **Actualizaciones** ya descarga, verifica el SHA-256 y ejecuta el instalador silenciosamente (`/S --updated --force-run`), cerrando y reabriendo la app. El empaquetado NSIS está probado en Windows x64; las actualizaciones se alojan gratis en GitHub: instalador en **GitHub Releases** y feed firmado en **GitHub Pages** (`https://akerzii.github.io/gdo-pdf/feed.json`); el workflow `.github/workflows/release.yml` publica ambos al empujar un tag `v*`. La firma de código queda pendiente. Detalles y roadmap en [`docs/escritorio.md`](docs/escritorio.md).
+- La **barra superior de actualización** (`UpdateBanner.tsx`) aparece únicamente cuando el feed firmado anuncia una versión nueva con instalador. Al pulsar «Actualizar ahora» se descarga, se verifica el SHA-256 y se ejecuta el instalador silenciosamente (`/S --updated --force-run`), cerrando y reabriendo la app. El instalador NSIS es de **un clic y por usuario** (`oneClick: true`, `perMachine: false`, `allowElevation: false`): se instala en `%LOCALAPPDATA%\Programs` y nunca pide permisos de administrador (UAC). Las actualizaciones se alojan gratis en GitHub: instalador en **GitHub Releases** y feed firmado en **GitHub Pages** (`https://akerzii.github.io/gdo-pdf/feed.json`); el workflow `.github/workflows/release.yml` publica ambos al empujar un tag `v*`. La firma de código queda pendiente. Detalles y roadmap en [`docs/escritorio.md`](docs/escritorio.md).
 
 ## Créditos
 

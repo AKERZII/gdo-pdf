@@ -2,14 +2,14 @@
 
 GDO PDF es la herramienta de documentos de **Galvanizadora De Occidente**. La versión web y el contenedor de escritorio comparten el mismo editor: la app de escritorio (**Electron**) reutiliza el backend Express y la web compilada sin reescribir nada del procesamiento de PDF. Esta guía explica qué hay implementado, cómo compilarlo y qué falta para publicar (firma de código y actualizador automático).
 
-> **Estado:** `apps/desktop` ya incluye una app Electron funcional para Windows (ventana, backend local en `127.0.0.1`, `window.gdoDesktop`, diálogos nativos de guardado, instancia única y empaquetado NSIS). Quedan pendientes la firma de código, el actualizador automático y la asociación de archivos `.pdf`.
+> **Estado:** `apps/desktop` ya incluye una app Electron funcional para Windows (ventana, backend local en `127.0.0.1`, `window.gdoDesktop`, diálogos nativos de guardado, instancia única, actualizador automático y empaquetado NSIS por usuario). Quedan pendientes la firma de código y la asociación de archivos `.pdf`.
 
 ## Lo que ya está preparado
 
 | Pieza | Cómo ayuda al escritorio |
 | --- | --- |
 | Web estática en `apps/web/dist` | Se puede servir desde Express, desde un protocolo propio o dentro del WebView. |
-| `BrowserRouter` + fallback SPA | Express ya devuelve `index.html` para cualquier ruta; las rutas `/editor`, `/herramientas/...` y `/actualizaciones` funcionan igual. |
+| `BrowserRouter` + fallback SPA | Express ya devuelve `index.html` para cualquier ruta; las rutas `/editor` y `/herramientas/...` funcionan igual. |
 | `window.gdoDesktop` | La UI detecta `{ runtime: 'desktop', platform, version }` y llama a `/api/updates/check?runtime=desktop&platform=...&current=...`. |
 | Feed firmado con activos por plataforma | `payload.assets.windows`, `.macos`, `.linux` con URL HTTPS, SHA-256 y tamaño. |
 | Backend sin base de datos | Se puede iniciar en proceso o como sidecar; no necesita migraciones ni servicios externos. |
@@ -21,7 +21,8 @@ GDO PDF es la herramienta de documentos de **Galvanizadora De Occidente**. La ve
 ```text
 apps/desktop/
 ├─ package.json            # workspace @gdo-pdf/desktop (electron + electron-builder + esbuild)
-├─ electron-builder.yml    # Windows NSIS x64; configuración base macOS/Linux
+├─ electron-builder.yml    # Windows NSIS x64 por usuario (oneClick, sin administrador); base macOS/Linux
+├─ build/installer.nsh     # limpia accesos directos públicos de instalaciones antiguas por máquina
 ├─ build/icon.ico|png      # icono de la app (azul profundo con PDF blanco)
 ├─ scripts/build.mjs       # empaqueta main/preload con esbuild (backend incluido)
 └─ src/
@@ -34,7 +35,8 @@ apps/desktop/
 - **`window.gdoDesktop`:** el preload lo inyecta con `{ runtime: 'desktop', platform, version }`; la UI ya muestra «Escritorio · Windows» y consulta el feed firmado con `runtime=desktop`.
 - **Guardado nativo:** `downloadBlob()` en `apps/web/src/lib/files.ts` detecta `window.gdoDesktop.saveFile` y abre el diálogo «Guardar como» de Electron (`dialog.showSaveDialog`). Si el usuario cancela, no se descarga nada. En web sigue funcionando la descarga clásica.
 - **Seguridad:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, navegación limitada al origen local, ventanas externas solo `https://` en el navegador del sistema, sin webviews.
-- **Actualización automática:** el preload expone `installUpdate`, `onUpdateProgress` y `offUpdateProgress`. El proceso principal descarga el instalador HTTPS del feed firmado, muestra progreso, comprueba tamaño y SHA-256 (si no coincide borra el archivo y cancela) y lanza el instalador NSIS con `/S --updated --force-run`; GDO PDF se cierra y el instalador lo vuelve a abrir. En macOS/Linux el botón queda como descarga manual.
+- **Actualización automática:** el preload expone `installUpdate`, `onUpdateProgress` y `offUpdateProgress`. La interfaz solo muestra una barra en la parte superior (`UpdateBanner.tsx`) cuando el feed firmado anuncia una versión nueva con paquete; al pulsar «Actualizar ahora», el proceso principal descarga el instalador HTTPS, emite el progreso a la barra, comprueba tamaño y SHA-256 (si no coincide borra el archivo y cancela) y lanza el instalador NSIS con `/S --updated --force-run`; GDO PDF se cierra y el instalador lo vuelve a abrir. En macOS/Linux la instalación automática no está disponible y la barra ofrece la descarga manual.
+- **Instalador sin permisos de administrador:** `electron-builder.yml` usa `nsis.oneClick: true`, `perMachine: false`, `allowElevation: false` y `packElevateHelper: false`. El instalador se ejecuta con `RequestExecutionLevel user`, instala en `%LOCALAPPDATA%\Programs\GDO PDF` para el usuario actual y las actualizaciones silenciosas nunca lanzan UAC. `build/installer.nsh` (`customInstall`) borra los accesos directos públicos (`C:\Users\Public\Desktop\GDO PDF.lnk` y `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\GDO PDF.lnk`) que hubieran dejado versiones antiguas instaladas para todos los usuarios; si no hay permisos, la eliminación se ignora sin error. Si el equipo tenía una copia antigua en `Program Files`, se instala la nueva por usuario sin elevar permisos y la copia antigua puede desinstalarse una vez desde Configuración → Aplicaciones.
 - **Ventana sin barra de título del sistema:** en Windows/Linux `frame: false` (en macOS se mantiene `titleBarStyle: 'hidden'` con los semáforos nativos). La web añade `is-desktop` (y `is-mac`) a `<html>` al detectar `window.gdoDesktop`. La ventana se arrastra desde la cabecera de la barra lateral (`.sidebar-head`, con el botón de marca como `no-drag`) o desde `.window-drag-strip`, una franja transparente fija de 44 px entre la barra lateral y los controles; el doble clic en esa franja maximiza o restaura. Los controles propios (`.window-controls` en `TopBar.tsx`) son tres botones cuadrados de 44×44 px pegados al borde superior derecho y a todo el alto de la barra superior (reducida a 44 px con `--topbar-h`), con hover gris, cierre en rojo `#e81123` e icono que alterna entre maximizar y restaurar. Se comunican con el proceso principal por IPC (`gdo:window:minimize`, `gdo:window:toggle-maximize`, `gdo:window:close`, `gdo:window:is-maximized` síncrono y evento `gdo:window:maximized` al maximizar/restaurar), expuesto como `window.gdoDesktop.windowControls` desde el preload.
 - **Impresión:** los botones **Imprimir** de cada herramienta y del editor de páginas llaman a `window.print()` sobre un contenedor oculto con las páginas ya renderizadas; Electron abre el diálogo de impresión del sistema con las impresoras instaladas en Windows.
 - **Créditos:** «Desarrollado por: Juan Pablo Garibay Ramírez — Desarrollador Jr.» aparece de forma discreta en el pie de la barra lateral (`.side-signature`, texto pequeño y atenuado, sin insignia) y en la línea inferior de la portada.
@@ -157,7 +159,7 @@ const win = new BrowserWindow({
 await win.loadURL(`http://127.0.0.1:${port}/`);
 ```
 
-`detectRuntime()` en la web leerá `window.gdoDesktop` y la tarjeta de Actualizaciones mostrará «Escritorio · Windows/macOS/Linux», la versión instalada y el paquete correspondiente.
+`detectRuntime()` en la web leerá `window.gdoDesktop` y consultará `/api/updates/check?runtime=desktop&platform=...&current=...`; si el feed anuncia una versión nueva con paquete para la plataforma, la barra superior (`UpdateBanner`) muestra «Nueva versión X disponible · Actualizar ahora».
 
 ### 3. Descargas y apertura de archivos
 
@@ -179,7 +181,7 @@ Hay dos variantes válidas. Elige una y sé coherente con el feed firmado.
 - Añade `electron-updater` y `electron-builder`.
 - Publica con `electron-builder --publish always` o sube los artefactos y el `latest.yml` / `latest-mac.yml` / `latest-linux.yml` a un proveedor `generic` HTTPS.
 - En `main.ts`: `autoUpdater.checkForUpdatesAndNotify()` al arrancar y cada 6 h; `autoUpdater.on('update-downloaded', ...)` para mostrar «Reiniciar e instalar».
-- Expón por IPC `gdo:update:download` / `gdo:update:install` y haz que el botón «Descargar actualización» de `/actualizaciones` los use cuando `window.gdoDesktop` exista.
+- Expón por IPC `gdo:update:download` / `gdo:update:install` y haz que el botón «Actualizar ahora» de la barra superior (`UpdateBanner.tsx`) los use cuando `window.gdoDesktop` exista.
 - `electron-updater` verifica la firma del instalador y el `sha512` del YAML; el feed de GDO PDF (`/api/updates/check`) sigue siendo la fuente de verdad visible para la UI. Genera ambos desde el mismo manifiesto para que no se desincronicen.
 
 #### Variante 2: actualizador propio sobre el manifiesto de GDO PDF (un solo feed)
@@ -258,10 +260,9 @@ window.gdoDesktop = {
 Con eso:
 
 - `GET /api/updates/check?runtime=desktop&platform=windows&current=1.0.0` devuelve `update-available` si el feed tiene una versión mayor y el activo `assets.windows`.
-- La UI muestra «Escritorio · Windows», la versión instalada y el botón de descarga del paquete.
-- La pill de la topbar y la sidebar reflejan el estado.
+- La barra superior (`UpdateBanner`) muestra «Nueva versión X disponible» y el botón «Actualizar ahora» solo en ese caso; si está al día, no muestra nada.
 
-Si el contenedor prefiere no usar el backend local para actualizaciones, puede interceptar el botón y llamar a su propio actualizador; la UI seguirá mostrando la información del feed.
+Si el contenedor prefiere no usar el backend local para actualizaciones, puede interceptar el botón y llamar a su propio actualizador; la UI seguirá usando el estado del feed para mostrar u ocultar la barra.
 
 ## Plan de trabajo sugerido para la fase de escritorio
 

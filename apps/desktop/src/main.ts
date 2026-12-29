@@ -224,8 +224,8 @@ function registerIpc(): void {
         return { started: false, dryRun: true, path: installer };
       }
 
-      // Instalador NSIS en modo silencioso: --updated espera/cierra la app en ejecución
-      // y --force-run vuelve a abrir GDO PDF al terminar de instalar.
+      // Instalador NSIS por usuario (sin administrador) en modo silencioso: --updated
+      // espera/cierra la app en ejecución y --force-run vuelve a abrir GDO PDF al terminar.
       const child = spawn(installer, ['/S', '--updated', '--force-run'], {
         detached: true,
         stdio: 'ignore',

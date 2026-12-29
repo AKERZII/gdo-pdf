@@ -11,7 +11,7 @@ GDO PDF comprueba si existe una versión nueva descargando un **manifiesto remot
 | Script de firma | `scripts/sign-update.mjs` | `keygen` genera claves Ed25519; `sign` canonicaliza el payload y produce el sobre. |
 | Verificador | `apps/server/src/updates/` | Valida esquema, canonicaliza, verifica Ed25519, compara semver y cachea 5 minutos. |
 | Endpoint | `GET /api/updates/check` | Devuelve estado y, si procede, el activo de la plataforma. |
-| UI | `/actualizaciones` + pill de la topbar + sidebar | Muestra estado, notas, metadatos de verificación y acción disponible. |
+| UI | `UpdateBanner.tsx` (barra superior) | Solo aparece cuando hay una versión nueva disponible con activo: aviso «Nueva versión X disponible» y botón **Actualizar ahora** (con progreso, reintento y descarga manual si falla). No hay página ni tarjeta de actualizaciones. |
 
 ## Flujo completo
 
@@ -35,13 +35,14 @@ Servidor GDO PDF
   │       - runtime desktop: versión actual = ?current= si es semver válida; si no, la del servidor
   │  7. Devolver estado + notas + activo (solo si hay actualización)
   ▼
-UI
-  ├─ al día            → versión instalada, notas, firma verificada, botón «Comprobar ahora»
-  ├─ actualización     → banner destacado + notas + acción (recargar en web / descargar activo en escritorio)
-  └─ error de red/firma → estado de error con reintento; la app sigue funcionando para editar PDF
+UI (UpdateBanner: barra superior)
+  ├─ al día            → no muestra nada
+  ├─ error de red/firma → no muestra nada; la app sigue funcionando para editar PDF
+  └─ actualización con activo → barra «Nueva versión X disponible» + botón «Actualizar ahora»
+                                  (web: recarga la página; escritorio: descarga, verifica e instala)
 ```
 
-La comprobación se lanza al cargar la app, cada 6 horas y, si los datos tienen más de 30 minutos, al volver a la pestaña. El botón «Comprobar ahora» fuerza una consulta (el servidor puede responder desde su caché de 5 minutos).
+La comprobación se lanza al cargar la app, cada 6 horas y, si los datos tienen más de 30 minutos, al volver a la pestaña, siempre en silencio. No hay botón de comprobación manual ni página de actualizaciones: el único aviso visible es la barra superior, que solo existe cuando el manifiesto firmado anuncia una versión más reciente con paquete para la plataforma.
 
 ## Contrato del manifiesto
 
@@ -192,7 +193,9 @@ Pasos para publicar una versión (ejemplo 1.1.0):
 
 > La clave privada de producción **no** está en el repositorio: vive en el gestor de secretos del equipo y en el secreto `GDO_UPDATE_PRIVATE_KEY` de GitHub Actions. Si se pierde, hay que rotar el par y publicar una versión nueva con la clave pública nueva.
 
-En la app de escritorio (Windows), el botón **Actualizar ahora** descarga el instalador HTTPS, muestra el progreso, comprueba tamaño y SHA-256 contra el activo firmado (si falla, borra el archivo y no instala nada) y lo ejecuta en modo silencioso con `/S --updated --force-run`; GDO PDF se cierra y el instalador lo vuelve a abrir. Las versiones anteriores a la 1.1.0 no incluían este actualizador: hay que instalar 1.1.0 una vez manualmente y, a partir de ahí, las siguientes se instalan solas.
+En la app de escritorio (Windows), cuando hay una versión nueva aparece una barra en la parte superior con **Actualizar ahora**. Al pulsarla se descarga el instalador HTTPS, se muestra el progreso en la propia barra, se comprueba tamaño y SHA-256 contra el activo firmado (si falla, se borra el archivo y no se instala nada) y se ejecuta en modo silencioso con `/S --updated --force-run`; GDO PDF se cierra y el instalador lo vuelve a abrir.
+
+El instalador NSIS es de **un clic y por usuario** (`oneClick: true`, `perMachine: false`, `allowElevation: false`, `packElevateHelper: false`): se instala en `%LOCALAPPDATA%\Programs\GDO PDF` y ni la instalación ni las actualizaciones piden permisos de administrador (UAC). Si venías de una versión antigua instalada para todos los usuarios (en `Program Files`), esta versión se instala en tu usuario sin elevar permisos y retira los accesos directos públicos antiguos (`apps/desktop/build/installer.nsh`); la copia antigua de `Program Files` puede desinstalarse una vez desde Configuración → Aplicaciones. Las versiones anteriores a la 1.1.0 no incluían actualizador: hay que instalar 1.1.0 una vez manualmente y, a partir de ahí, las siguientes se instalan solas.
 
 El resto de esta sección describe el flujo manual alternativo (válido para cualquier CDN HTTPS).
 
@@ -259,7 +262,7 @@ Reinicia el servidor. `GET /api/updates/check?runtime=web&platform=web` debe dev
 
 ### 5. Actualizar la versión de la aplicación
 
-- **Web:** cambia `version` en `package.json` raíz (o define `GDO_APP_VERSION`), compila y despliega. La app desplegada informará de esa versión como instalada. Mientras el feed esté por delante, la UI mostrará «Recargar para actualizar»; cuando despliegues la nueva web, la versión coincidirá y el estado volverá a «Al día».
+- **Web:** cambia `version` en `package.json` raíz (o define `GDO_APP_VERSION`), compila y despliega. La app desplegada informará de esa versión como instalada. Mientras el feed esté por delante, la barra superior mostrará «Nueva versión X disponible · Actualizar ahora» (que recarga la página); cuando despliegues la nueva web, la versión coincidirá y la barra desaparecerá.
 - **Escritorio:** el contenedor debe inyectar `window.gdoDesktop.version` con la versión instalada. El feed devuelve el activo de la plataforma cuando `payload.version > current`. El contenedor descarga por HTTPS, comprueba el SHA-256 y la firma del instalador (código de firma del sistema operativo) antes de instalar.
 
 ### 6. Rotar la clave pública
@@ -271,7 +274,7 @@ Reinicia el servidor. `GET /api/updates/check?runtime=web&platform=web` debe dev
 
 ## Modo demo local
 
-Sin `GDO_UPDATE_FEED_URL`, el servidor lee `updates/feed.json` (versión 1.0.0, firmada con la clave demo). La UI muestra «Feed local de demostración» y un aviso con las variables que hay que definir en producción. La clave pública demo está en `apps/server/src/config.ts` y su privada correspondiente se generó en `updates/signing-key.pem` (ignorada por git). **No uses esta clave para releases reales.**
+Sin `GDO_UPDATE_FEED_URL`, el servidor lee `updates/feed.json` (versión 1.0.0, firmada con la clave demo). La app no muestra nada especial mientras no haya una versión publicada mayor que la instalada. La clave pública demo está en `apps/server/src/config.ts` y su privada correspondiente se generó en `updates/signing-key.pem` (ignorada por git). **No uses esta clave para releases reales.**
 
 Para probar el estado «actualización disponible» sin tocar producción:
 

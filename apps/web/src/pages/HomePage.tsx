@@ -364,7 +364,7 @@ export function HomePage() {
               <Brand compact />
             </span>
             <p>
-              Herramienta de documentos de <strong>Galvanizadora De Occidente</strong>. Editor de PDF local con actualizaciones verificadas.
+              Herramienta de documentos de <strong>Galvanizadora De Occidente</strong>. Editor de PDF local.
             </p>
           </div>
           <div className="footer-col">
@@ -390,9 +390,6 @@ export function HomePage() {
                 {tool.name}
               </button>
             ))}
-            <button type="button" className="footer-link" onClick={() => void openTool('/actualizaciones')}>
-              Actualizaciones
-            </button>
           </div>
         </div>
         <div className="footer-bottom">

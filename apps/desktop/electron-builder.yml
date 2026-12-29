@@ -25,9 +25,12 @@ win:
   icon: build/icon.ico
   artifactName: GDO-PDF-Setup-${version}.${ext}
 nsis:
-  oneClick: false
+  # Instalación y actualizaciones por usuario en %LOCALAPPDATA%\Programs: nunca pide
+  # permisos de administrador (sin UAC) y las actualizaciones silenciosas se aplican solas.
+  oneClick: true
   perMachine: false
-  allowToChangeInstallationDirectory: true
+  allowElevation: false
+  packElevateHelper: false
   createDesktopShortcut: always
   createStartMenuShortcut: true
   shortcutName: GDO PDF

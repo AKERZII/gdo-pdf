@@ -1,0 +1,200 @@
+/* ------------------------------------------------------------------ */
+/* Aviso de nueva versión: barra superior que solo existe cuando hay   */
+/* una actualización disponible. No hay página ni tarjeta de          */
+/* actualizaciones en la app.                                          */
+/* ------------------------------------------------------------------ */
+
+.update-banner {
+  position: sticky;
+  top: 0;
+  z-index: 36;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  padding: 0 20px;
+  color: #ffffff;
+  background: linear-gradient(90deg, #00508f 0%, #0063b3 48%, #0f7ae6 100%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 14px 28px -24px rgba(0, 32, 64, 0.85);
+}
+
+.update-banner.is-error {
+  background: linear-gradient(90deg, #8d1024 0%, #c5122c 55%, #ee1c3c 100%);
+}
+
+.update-banner-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  max-width: 1100px;
+  text-align: center;
+}
+
+.update-banner-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.update-banner-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: 2px 8px;
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.update-banner-text strong {
+  color: #ffffff;
+  font-weight: 700;
+  letter-spacing: -0.005em;
+}
+
+.update-banner-text span {
+  overflow: hidden;
+  max-width: 520px;
+  color: rgba(255, 255, 255, 0.86);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.update-banner-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 15px;
+  border: 0;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #00508f;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: -0.005em;
+  box-shadow: 0 8px 16px -10px rgba(0, 20, 40, 0.6);
+  transition: background 0.16s ease, transform 0.16s ease;
+}
+
+.update-banner-btn:hover:not(:disabled) {
+  background: #eef5fd;
+  transform: translateY(-1px);
+}
+
+.update-banner-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.update-banner-btn:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+.update-banner-btn:disabled {
+  opacity: 0.8;
+  cursor: default;
+}
+
+.update-banner.is-error .update-banner-btn {
+  color: #a50f26;
+}
+
+.update-banner-link {
+  flex: none;
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.update-banner-link:hover {
+  color: #e6f0fb;
+}
+
+.update-banner-progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+}
+
+.update-banner-progress span {
+  display: block;
+  height: 100%;
+  background: #ffffff;
+  transition: width 0.2s linear;
+}
+
+/* Deja sitio bajo la barra: el contenido principal empieza justo debajo. */
+.app-column.has-update-banner .app-main {
+  padding-top: 14px;
+}
+
+@media (min-width: 1181px) {
+  .app-column.has-update-banner .tool-page.text-editor-page {
+    height: calc(100vh - 72px);
+    height: calc(100dvh - 72px);
+    margin-top: 0;
+  }
+
+  .app-column.has-update-banner .editor-toolbar,
+  .app-column.has-update-banner .editor-inspector {
+    top: 56px;
+  }
+}
+
+/* App de escritorio: la franja superior de 44 px es de los controles de ventana
+   y del arrastre; el aviso se coloca justo debajo y se queda pegado al hacer scroll. */
+html.is-desktop:not(.is-mac) .update-banner {
+  top: 44px;
+  margin-top: 44px;
+}
+
+html.is-desktop:not(.is-mac) .app-column.has-update-banner .app-main {
+  padding-top: 14px;
+}
+
+@media (min-width: 1181px) {
+  html.is-desktop:not(.is-mac) .app-column.has-update-banner .tool-page.text-editor-page {
+    height: calc(100vh - 116px);
+    height: calc(100dvh - 116px);
+    margin-top: 0;
+  }
+
+  html.is-desktop:not(.is-mac) .app-column.has-update-banner .editor-toolbar,
+  html.is-desktop:not(.is-mac) .app-column.has-update-banner .editor-inspector {
+    top: 100px;
+  }
+}
+
+/* Móvil/tableta: debajo de la cabecera con el botón de menú. */
+@media (max-width: 1024px) {
+  .update-banner {
+    /* En móvil/tableta puede ocupar dos líneas: se queda al principio y se desplaza con la página. */
+    position: static;
+    height: auto;
+    min-height: var(--topbar-h);
+    padding: 7px 14px;
+  }
+
+  .update-banner-text {
+    font-size: 12.5px;
+  }
+}
