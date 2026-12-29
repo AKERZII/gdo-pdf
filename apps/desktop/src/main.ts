@@ -1,7 +1,8 @@
 import { app, BrowserWindow, Menu, dialog, ipcMain, shell, type IpcMainEvent } from 'electron';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, open, rm, writeFile } from 'node:fs/promises';
+import { mkdirSync } from 'node:fs';
+import { mkdir, open, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +17,24 @@ const APP_ID = 'com.galvanizadoradeoccidente.gdopdf';
 const DEFAULT_UPDATE_FEED_URL = 'https://akerzii.github.io/gdo-pdf/feed.json';
 const DEFAULT_UPDATE_PUBLIC_KEY = 'MCowBQYDK2VwAyEAH69vPFeGqOrw9wkcezubyTVTvSM21MtIWYJwwZbb1e4=';
 const DEFAULT_UPDATE_KEY_ID = 'gdo-release-2026';
+/** Nombre de carpeta de la instalación por usuario (limpio, sin el nombre del paquete npm). */
+const CLEAN_INSTALL_DIR_NAME = 'GDO PDF';
+/** Carpetas de datos de usuario que usaban versiones anteriores (nombre del paquete). */
+const LEGACY_USER_DATA_DIRS = ['@gdo-pdf', 'gdo-pdf'];
+/** Carpeta donde la versión 1.19.0 se instaló por usuario con el nombre del paquete. */
+const LEGACY_PACKAGE_INSTALL_DIR = '@gdo-pdfdesktop';
+
+// En la app empaquetada los datos de usuario viven en %APPDATA%\GDO PDF (limpio).
+// Debe configurarse antes de pedir el bloqueo de instancia única.
+if (app.isPackaged) {
+  try {
+    const cleanUserData = join(app.getPath('appData'), APP_NAME);
+    mkdirSync(cleanUserData, { recursive: true });
+    app.setPath('userData', cleanUserData);
+  } catch {
+    // Si no se puede crear la carpeta se mantiene la ruta por defecto de Electron.
+  }
+}
 
 let mainWindow: BrowserWindow | null = null;
 let localServer: Server | null = null;
@@ -99,9 +118,69 @@ function parseUpdateAsset(payload: unknown): UpdateAsset {
   return { url, sha256, size };
 }
 
+async function cleanUpdateDirectory(updatesDir: string): Promise<void> {
+  let entries: string[] = [];
+  try {
+    entries = await readdir(updatesDir);
+  } catch {
+    return;
+  }
+  await Promise.all(entries.map((name) => rm(join(updatesDir, name), { recursive: true, force: true }).catch(() => undefined)));
+}
+
+/**
+ * Elimina restos de versiones anteriores al arrancar: instaladores descargados por el
+ * actualizador en %TEMP%\gdo-pdf-updates (cada uno ocupa ~126 MB), datos de usuario de
+ * la carpeta del paquete y la instalación 1.19.0 en Programas\@gdo-pdfdesktop.
+ * Se reintenta porque el instalador o el proceso anterior pueden seguir cerrándose.
+ */
+function cleanupPreviousVersions(): void {
+  if (!app.isPackaged) return;
+  const removeLater = (target: string, delays: number[]): void => {
+    void (async () => {
+      for (const delay of delays) {
+        if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
+        try {
+          await rm(target, { recursive: true, force: true, maxRetries: 2, retryDelay: 150 });
+          return;
+        } catch {
+          // Archivo bloqueado por el instalador que acaba de terminar: se reintenta más tarde.
+        }
+      }
+    })();
+  };
+
+  // Instaladores temporales del actualizador (incluido el que acaba de instalar esta versión).
+  const tempUpdates = join(app.getPath('temp'), 'gdo-pdf-updates');
+  removeLater(tempUpdates, [0, 2500, 8000, 20000, 60000]);
+
+  // Datos de usuario antiguos con nombre de paquete (@gdo-pdf/desktop).
+  try {
+    const appData = app.getPath('appData');
+    const currentUserData = app.getPath('userData').toLowerCase();
+    for (const legacy of LEGACY_USER_DATA_DIRS) {
+      const legacyDir = join(appData, legacy);
+      if (legacyDir.toLowerCase() !== currentUserData) removeLater(legacyDir, [1500, 6000, 20000]);
+    }
+  } catch {
+    // Sin permisos o ruta no disponible: no es crítico.
+  }
+
+  // Restos de la instalación 1.19.0 en %LOCALAPPDATA%\Programs\@gdo-pdfdesktop.
+  const localAppData = process.env.LOCALAPPDATA;
+  if (localAppData) {
+    const legacyInstall = join(localAppData, 'Programs', LEGACY_PACKAGE_INSTALL_DIR);
+    const currentInstall = dirname(process.execPath).toLowerCase();
+    if (legacyInstall.toLowerCase() !== currentInstall) {
+      removeLater(legacyInstall, [4000, 12000, 30000, 60000]);
+    }
+  }
+}
+
 async function downloadUpdate(asset: UpdateAsset, onProgress: (progress: UpdateProgress) => void): Promise<string> {
   const url = new URL(asset.url);
   const updatesDir = join(app.getPath('temp'), 'gdo-pdf-updates');
+  await cleanUpdateDirectory(updatesDir);
   await mkdir(updatesDir, { recursive: true });
   const rawName = decodeURIComponent(url.pathname.split('/').filter(Boolean).pop() ?? 'GDO-PDF-Setup.exe');
   const safeName = rawName.replace(/[^\w.\-]+/g, '_');
@@ -305,6 +384,7 @@ if (!gotLock) {
     .whenReady()
     .then(async () => {
       if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
+      cleanupPreviousVersions();
       registerIpc();
       await startLocalServer();
       if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
