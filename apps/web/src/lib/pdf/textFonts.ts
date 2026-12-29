@@ -41,6 +41,8 @@ export interface PdfSourceFont {
 
 export interface PageFontInfo extends PdfSourceFont {
   fontBytes?: Uint8Array;
+  /** Fuente subseteada por el generador del PDF (prefijo ABCDEF+): su reincrustación directa puede corromper los glifos. */
+  subset?: boolean;
 }
 
 const FALLBACK_CSS: Record<FontFamily, string> = {
@@ -133,6 +135,73 @@ function stripSubsetPrefix(name: string): string {
   return name.replace(/^[A-Z]{6}\+/, '');
 }
 
+interface SfntNames {
+  postscript?: string;
+  full?: string;
+  family?: string;
+}
+
+/**
+ * Lee la tabla `name` de una fuente TrueType/OpenType (FontFile2/FontFile3). Hay
+ * PDFs cuya fuente incrustada se llama solo «ABCDEE+1» en /BaseFont; el nombre
+ * real (p. ej. Merriweather-Regular) solo está dentro del programa incrustado.
+ */
+function readSfntNames(bytes: Uint8Array): SfntNames {
+  try {
+    if (bytes.length < 12) return {};
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const version = view.getUint32(0);
+    if (version !== 0x00010000 && version !== 0x4f54544f && version !== 0x74727565 && version !== 0x74797031) return {};
+    const numTables = view.getUint16(4);
+    let nameOffset = -1;
+    for (let index = 0; index < numTables; index += 1) {
+      const record = 12 + index * 16;
+      if (record + 16 > bytes.length) break;
+      const tag = String.fromCharCode(bytes[record]!, bytes[record + 1]!, bytes[record + 2]!, bytes[record + 3]!);
+      if (tag === 'name') {
+        nameOffset = view.getUint32(record + 8);
+        break;
+      }
+    }
+    if (nameOffset < 0 || nameOffset + 6 > bytes.length) return {};
+    const count = view.getUint16(nameOffset + 2);
+    const storage = nameOffset + view.getUint16(nameOffset + 4);
+    const best: Record<number, { score: number; value: string }> = {};
+    for (let index = 0; index < count; index += 1) {
+      const record = nameOffset + 6 + index * 12;
+      if (record + 12 > bytes.length) break;
+      const platformID = view.getUint16(record);
+      const encodingID = view.getUint16(record + 2);
+      const languageID = view.getUint16(record + 4);
+      const nameID = view.getUint16(record + 6);
+      const length = view.getUint16(record + 8);
+      const offset = view.getUint16(record + 10);
+      if ((nameID !== 1 && nameID !== 4 && nameID !== 6) || length === 0) continue;
+      const start = storage + offset;
+      if (start + length > bytes.length) continue;
+      let value = '';
+      if (platformID === 3 || platformID === 0) {
+        for (let cursor = 0; cursor + 1 < length && value.length < 80; cursor += 2) {
+          const code = (bytes[start + cursor]! << 8) | bytes[start + cursor + 1]!;
+          if (code !== 0) value += String.fromCharCode(code);
+        }
+      } else if (platformID === 1) {
+        for (let cursor = 0; cursor < length && cursor < 80; cursor += 1) value += String.fromCharCode(bytes[start + cursor]!);
+      } else {
+        continue;
+      }
+      value = value.trim();
+      if (!value) continue;
+      const score = (platformID === 3 ? 4 : platformID === 0 ? 3 : 1) + (languageID === 0x409 ? 4 : 0) + (encodingID === 1 ? 1 : 0);
+      const previous = best[nameID];
+      if (!previous || score > previous.score) best[nameID] = { score, value };
+    }
+    return { postscript: best[6]?.value, full: best[4]?.value, family: best[1]?.value };
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Algunas fuentes embebidas (o reincrustadas al editar) llevan un sufijo
  * numérico propio, p. ej. "CenturyGothic-2668". Se quita para reconocer la
@@ -192,7 +261,7 @@ function classifyBaseFont(rawBaseFont: string): Omit<PdfSourceFont, 'resource' |
     familyKey = 'courier';
     family = 'mono';
     displayName = /consolas/.test(lower) ? 'Consolas' : /menlo|monaco/.test(lower) ? 'Menlo' : /couriernew/.test(lower) ? 'Courier New' : /courier/.test(lower) ? 'Courier' : /liberation/.test(lower) ? 'Liberation Mono' : 'Mono';
-  } else if (/serif|georgia|garamond|minion|palatino|baskerville|didot|bodoni|bookman|schoolbook|roman/.test(lower)) {
+  } else if (/serif|georgia|garamond|minion|palatino|baskerville|didot|bodoni|bookman|schoolbook|roman|merriweather|playfair|lora|crimson|noto.?serif|source.?serif|pt.?serif|dejavu.?serif|droid.?serif|charter|utopia|caecilia|clarion|rokkit/.test(lower)) {
     family = 'serif';
   } else if (/mono|courier|consolas|west|typewriter/.test(lower)) {
     family = 'mono';
@@ -323,15 +392,30 @@ export function readPageFonts(doc: PDFDocument, page: PDFPage): Map<string, Page
       } catch {
         baseRaw = resource;
       }
-      const classified = classifyBaseFont(baseRaw);
+      const program = readEmbeddedProgram(doc, fontDict);
+      let subset = false;
+      try {
+        subset = /^[A-Z]{6}\+/.test(decodePdfName(baseRaw).trim());
+      } catch {
+        subset = false;
+      }
+      let classified = classifyBaseFont(baseRaw);
+      // Si /BaseFont no aporta un nombre real («ABCDEE+1», «F3»…), se usa el
+      // nombre interno del programa incrustado para reconocer familia y estilo.
+      const strippedName = stripSyntheticFontSuffix(stripSubsetPrefix(decodePdfName(baseRaw))).trim();
+      const weakName = !strippedName || strippedName.length <= 1 || /^\d+$/.test(strippedName) || /^(F|C|T|TT)\d+$/i.test(strippedName);
+      if (weakName && program.fontBytes) {
+        const names = readSfntNames(program.fontBytes);
+        const internalName = names.postscript || names.full || names.family;
+        if (internalName) classified = classifyBaseFont(internalName);
+      }
       const descriptor = readFontDescriptor(doc, fontDict);
       const bold = classified.bold || (descriptor.flags !== undefined && (descriptor.flags & (1 << 18)) !== 0);
       const italic =
         classified.italic ||
         (descriptor.italicAngle !== undefined && Math.abs(descriptor.italicAngle) > 0.5) ||
         (descriptor.flags !== undefined && (descriptor.flags & (1 << 6)) !== 0);
-      const program = readEmbeddedProgram(doc, fontDict);
-      result.set(resource, { ...classified, bold, italic, resource, ...program });
+      result.set(resource, { ...classified, bold, italic, resource, subset, ...program });
     }
   } catch {
     // Recursos ausentes o corruptos: el llamante usará las fuentes estándar.
@@ -444,6 +528,7 @@ export async function resolveBlockSourceFonts(
   pdfBytes: Uint8Array,
   pageIndex: number,
   blocks: BlockFontRegion[],
+  padding = 2.5,
 ): Promise<Array<PdfSourceFont | null>> {
   const output: Array<PdfSourceFont | null> = blocks.map(() => null);
   if (blocks.length === 0) return output;
@@ -452,20 +537,29 @@ export async function resolveBlockSourceFonts(
     if (!doc) return output;
     const page = doc.getPage(pageIndex);
     if (normalizeRotation(page.getRotation().angle) !== 0) return output;
-    const media = page.getMediaBox();
-    if (Math.abs(media.x) > 0.01 || Math.abs(media.y) > 0.01) return output;
+    let originX = 0;
+    let originY = 0;
+    try {
+      const crop = page.getCropBox();
+      const box = crop && crop.width > 0.5 && crop.height > 0.5 ? crop : page.getMediaBox();
+      originX = Number.isFinite(box.x) ? box.x : 0;
+      originY = Number.isFinite(box.y) ? box.y : 0;
+    } catch {
+      originX = 0;
+      originY = 0;
+    }
 
     const content = readPageContentBytes(doc, page);
     if (!content) return output;
     const pageFonts = readPageFonts(doc, page);
     if (pageFonts.size === 0) return output;
 
-    const pad = 2.5;
+    const pad = padding;
     const regions: UserRect[] = blocks.map((block) => ({
-      x0: block.x - pad,
-      x1: block.x + block.width + pad,
-      y0: block.pageHeight - (block.y + block.height) - pad,
-      y1: block.pageHeight - block.y + pad,
+      x0: originX + block.x - pad,
+      x1: originX + block.x + block.width + pad,
+      y0: originY + block.pageHeight - (block.y + block.height) - pad,
+      y1: originY + block.pageHeight - block.y + pad,
     }));
 
     const scan = removeTextInRegions(content, regions);

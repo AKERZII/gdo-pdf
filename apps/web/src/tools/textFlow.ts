@@ -59,11 +59,18 @@ export function estimateTextHeight(block: ExtractedTextBlock, edit: FlowTextStyl
     return Math.max(1, lines) * lineHeight;
   }
   ctx.font = canvasFont(block, edit);
+  // Mismo margen de tolerancia que layoutText para textos originales: una línea
+  // que solo se pasa un poco por diferencias de fuente no debe contar como dos.
+  const tolerance = block.isNew ? 1 : 1.16;
   const lines: string[] = [];
   for (const paragraph of paragraphs) {
     const normalized = paragraph.replace(/[ \t]+/g, ' ').trim();
     if (!normalized) {
       lines.push('');
+      continue;
+    }
+    if (tolerance > 1 && ctx.measureText(normalized).width <= width * tolerance) {
+      lines.push(normalized);
       continue;
     }
     const words = normalized.split(' ');
@@ -122,17 +129,45 @@ function baseStyle(block: ExtractedTextBlock): FlowTextStyle {
  */
 export function estimateFlowDelta(block: ExtractedTextBlock, edit: FlowTextStyle, changed: boolean): number {
   if (!changed && !edit.deleted) return 0;
-  const originalHeight = estimateTextHeight(block, baseStyle(block));
+  // Alto original real: líneas extraídas × interlineado (no una estimación con
+  // otra fuente, que podría contar una línea de más y mover toda la página).
+  const originalLines = block.lines.length > 0 ? block.lines.length : Math.max(1, block.text.split('\n').length);
+  const lineHeight = block.lineHeightFactor * block.fontSize;
+  const originalHeight = Math.max(1, originalLines) * lineHeight;
   if (edit.deleted) return -originalHeight;
-  return estimateTextHeight(block, edit) - originalHeight;
+  const nextHeight = estimateTextHeight(block, edit);
+  // Si la diferencia es menor que un píxel, no se desplaza nada.
+  const delta = nextHeight - originalHeight;
+  return Math.abs(delta) < 0.75 ? 0 : delta;
+}
+
+/** ¿Hay otro bloque a su lado, en la misma franja vertical? (celdas, columnas, rótulos) */
+function hasSideNeighbor(block: ExtractedTextBlock, allBlocks: ExtractedTextBlock[]): boolean {
+  const height = Math.max(1, block.height);
+  return allBlocks.some((other) => {
+    if (other.id === block.id) return false;
+    const overlapY = Math.min(block.y + block.height, other.y + other.height) - Math.max(block.y, other.y);
+    if (overlapY < Math.min(height, Math.max(1, other.height)) * 0.45) return false;
+    const sideBySide = other.x + other.width <= block.x + 4 || other.x >= block.x + block.width - 4;
+    return sideBySide;
+  });
 }
 
 /**
  * ¿`candidate` es un párrafo de la misma columna que debe acompañar al bloque
  * `source` cuando este cambia de alto? Los títulos/encabezados de la franja
  * superior y los pies de la franja inferior se quedan en su sitio.
+ *
+ * Solo se desplaza texto de prosa ancha y en una sola columna: en tablas,
+ * formularios o varias columnas, mover bloques de abajo desalinearía celdas,
+ * columnas y rótulos (por eso se exige que ninguno tenga vecinos laterales).
  */
-export function isFlowFollower(source: ExtractedTextBlock, candidate: ExtractedTextBlock, pageHeight: number): boolean {
+export function isFlowFollower(
+  source: ExtractedTextBlock,
+  candidate: ExtractedTextBlock,
+  pageHeight: number,
+  allBlocks?: ExtractedTextBlock[],
+): boolean {
   if (source.id === candidate.id) return false;
   const candidateCenter = candidate.y + candidate.height / 2;
   if (candidateCenter <= pageHeight * 0.1 || candidateCenter >= pageHeight * 0.9) return false;
@@ -140,7 +175,13 @@ export function isFlowFollower(source: ExtractedTextBlock, candidate: ExtractedT
   if (candidate.y < source.y + source.height - 1.5) return false;
   const overlap = Math.min(source.x + source.width, candidate.x + candidate.width) - Math.max(source.x, candidate.x);
   const reference = Math.max(1, Math.min(source.width, candidate.width));
-  return overlap >= reference * 0.5;
+  if (overlap < reference * 0.5) return false;
+  const pageWidth = Math.max(source.pageWidth, candidate.pageWidth, 1);
+  if (source.width < pageWidth * 0.45 || candidate.width < pageWidth * 0.45) return false;
+  if (allBlocks && allBlocks.length > 0) {
+    if (hasSideNeighbor(source, allBlocks) || hasSideNeighbor(candidate, allBlocks)) return false;
+  }
+  return true;
 }
 
 /**
@@ -170,7 +211,7 @@ export function computeFlowShifts<T extends FlowTextStyle>(
     let shift = 0;
     for (const [sourceId, delta] of deltas) {
       const source = byId.get(sourceId);
-      if (source && isFlowFollower(source, candidate, pageHeight)) shift += delta;
+      if (source && isFlowFollower(source, candidate, pageHeight, blocks)) shift += delta;
     }
     if (Math.abs(shift) > 0.01) shifts.set(candidate.id, shift);
   }

@@ -291,6 +291,8 @@ export interface TextRemovalResult {
   removed: number;
   /** Recursos de fuente (operando de Tf) usados por cada región, ponderados por bytes de texto. */
   fontsByRegion: RegionFontUsage[];
+  /** Número de mostraciones de texto eliminadas dentro de cada región. */
+  removedByRegion: number[];
 }
 
 /**
@@ -303,7 +305,7 @@ export function removeTextInRegions(
   content: Uint8Array,
   regions: UserRect[],
 ): TextRemovalResult | null {
-  if (regions.length === 0) return { bytes: content, removed: 0, fontsByRegion: [] };
+  if (regions.length === 0) return { bytes: content, removed: 0, fontsByRegion: [], removedByRegion: [] };
   const operations = tokenizeOperations(content);
   if (!operations) return null;
 
@@ -323,6 +325,7 @@ export function removeTextInRegions(
   let leading = 0;
   const removals: (Removal & { regionIndex: number })[] = [];
   const fontsByRegion: RegionFontUsage[] = regions.map(() => ({}));
+  const removedByRegion: number[] = regions.map(() => 0);
 
   const currentOrigin = (): { x: number; y: number } => {
     const combined = multiply(ctm, textMatrix);
@@ -334,6 +337,7 @@ export function removeTextInRegions(
     const regionIndex = regionIndexAt(origin.x, origin.y);
     if (regionIndex < 0) return;
     removals.push({ start: operation.start, end: operation.end, replacement, regionIndex });
+    removedByRegion[regionIndex] = (removedByRegion[regionIndex] ?? 0) + 1;
     if (currentFont) {
       const usage = fontsByRegion[regionIndex]!;
       usage[currentFont] = (usage[currentFont] ?? 0) + (operation.end - operation.start);
@@ -420,7 +424,7 @@ export function removeTextInRegions(
     }
   }
 
-  if (removals.length === 0) return { bytes: content, removed: 0, fontsByRegion };
+  if (removals.length === 0) return { bytes: content, removed: 0, fontsByRegion, removedByRegion };
 
   const chunks: Uint8Array[] = [];
   let cursor = 0;
@@ -440,5 +444,5 @@ export function removeTextInRegions(
     bytes.set(chunk, offset);
     offset += chunk.length;
   }
-  return { bytes, removed: removals.length, fontsByRegion };
+  return { bytes, removed: removals.length, fontsByRegion, removedByRegion };
 }

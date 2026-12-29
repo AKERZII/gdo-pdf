@@ -180,30 +180,60 @@ interface VisualGeometry {
   rawHeight: number;
   width: number;
   height: number;
+  /** Origen de la MediaBox: hay PDFs con MediaBox desplazada (p. ej. y = 7.92). */
+  originX: number;
+  originY: number;
 }
 
 function visualGeometry(page: PDFPage): VisualGeometry {
   const rotation = normalizeRotation(page.getRotation().angle);
-  const rawWidth = page.getWidth();
-  const rawHeight = page.getHeight();
-  if (rotation === 90 || rotation === 270) {
-    return { rotation, rawWidth, rawHeight, width: rawHeight, height: rawWidth };
+  let rawWidth = page.getWidth();
+  let rawHeight = page.getHeight();
+  let originX = 0;
+  let originY = 0;
+  // El visor (y por tanto las coordenadas visuales de los bloques) muestra la
+  // CropBox cuando existe. Hay PDFs con CropBox más pequeña o desplazada
+  // respecto a la MediaBox: dibujar respecto a la MediaBox ocultaría el texto
+  // editado fuera de la zona visible.
+  let box: { x: number; y: number; width: number; height: number } | null = null;
+  try {
+    const crop = page.getCropBox();
+    if (crop && crop.width > 0.5 && crop.height > 0.5) box = crop;
+  } catch {
+    box = null;
   }
-  return { rotation, rawWidth, rawHeight, width: rawWidth, height: rawHeight };
+  if (!box) {
+    try {
+      const media = page.getMediaBox();
+      if (media && media.width > 0.5 && media.height > 0.5) box = media;
+    } catch {
+      box = null;
+    }
+  }
+  if (box) {
+    originX = Number.isFinite(box.x) ? box.x : 0;
+    originY = Number.isFinite(box.y) ? box.y : 0;
+    rawWidth = box.width;
+    rawHeight = box.height;
+  }
+  if (rotation === 90 || rotation === 270) {
+    return { rotation, rawWidth, rawHeight, width: rawHeight, height: rawWidth, originX, originY };
+  }
+  return { rotation, rawWidth, rawHeight, width: rawWidth, height: rawHeight, originX, originY };
 }
 
 /** Punto visual (x derecha, y hacia abajo) → coordenadas PDF sin rotar + rotación visual. */
 function mapVisualPointToPdf(page: PDFPage, vx: number, vyTop: number): { x: number; y: number; rotation: 0 | 90 | 180 | 270 } {
-  const { rawWidth: w, rawHeight: h, rotation } = visualGeometry(page);
+  const { rawWidth: w, rawHeight: h, rotation, originX: ox, originY: oy } = visualGeometry(page);
   switch (rotation) {
     case 90:
-      return { x: vyTop, y: vx, rotation };
+      return { x: ox + vyTop, y: oy + vx, rotation };
     case 180:
-      return { x: w - vx, y: h - vyTop, rotation };
+      return { x: ox + w - vx, y: oy + h - vyTop, rotation };
     case 270:
-      return { x: w - vyTop, y: h - vx, rotation };
+      return { x: ox + w - vyTop, y: oy + h - vx, rotation };
     default:
-      return { x: vx, y: h - vyTop, rotation };
+      return { x: ox + vx, y: oy + h - vyTop, rotation };
   }
 }
 
@@ -242,23 +272,23 @@ function drawVisualRect(
   color: RGB,
   opacity = 1,
 ): void {
-  const { rotation, rawWidth: w, rawHeight: h, width: vw, height: vh } = visualGeometry(page);
+  const { rotation, rawWidth: w, rawHeight: h, width: vw, height: vh, originX: ox, originY: oy } = visualGeometry(page);
   const vx = rect.x * vw;
   const vyTop = rect.y * vh;
   const rw = rect.width * vw;
   const rh = rect.height * vh;
   switch (rotation) {
     case 90:
-      page.drawRectangle({ x: vyTop + rh, y: vx, width: rw, height: rh, color, opacity, rotate: degrees(90) });
+      page.drawRectangle({ x: ox + vyTop + rh, y: oy + vx, width: rw, height: rh, color, opacity, rotate: degrees(90) });
       break;
     case 180:
-      page.drawRectangle({ x: w - vx, y: h - vyTop, width: rw, height: rh, color, opacity, rotate: degrees(180) });
+      page.drawRectangle({ x: ox + w - vx, y: oy + h - vyTop, width: rw, height: rh, color, opacity, rotate: degrees(180) });
       break;
     case 270:
-      page.drawRectangle({ x: w - (vyTop + rh), y: h - vx, width: rw, height: rh, color, opacity, rotate: degrees(270) });
+      page.drawRectangle({ x: ox + w - (vyTop + rh), y: oy + h - vx, width: rw, height: rh, color, opacity, rotate: degrees(270) });
       break;
     default:
-      page.drawRectangle({ x: vx, y: h - (vyTop + rh), width: rw, height: rh, color, opacity });
+      page.drawRectangle({ x: ox + vx, y: oy + h - (vyTop + rh), width: rw, height: rh, color, opacity });
   }
 }
 
@@ -840,6 +870,10 @@ export interface TextEditPayload {
   /** Línea base visual de la primera línea original. */
   firstBaselineY: number;
   lineHeightFactor: number;
+  /** Sangría original de la primera línea (solo texto alineado a la izquierda). */
+  firstLineIndent?: number;
+  /** Texto original: tolera un pequeño exceso de ancho antes de partir líneas. */
+  relaxedWrap?: boolean;
 }
 
 /**
@@ -851,26 +885,23 @@ export interface TextEditPayload {
  * interpretar, no hace nada y la edición sigue funcionando con el rectángulo de
  * fondo y las fuentes estándar.
  */
+interface StrippedEditInfo {
+  usage: RegionFontUsage;
+  /** Mostraciones de texto quitadas del content stream para esta edición. */
+  removed: number;
+}
+
 function stripOriginalTextFromPage(
   doc: PDFDocument,
   page: PDFPage,
   edits: TextEditPayload[],
-): RegionFontUsage[] | null {
+): StrippedEditInfo[] | null {
   const geometry = visualGeometry(page);
   if (geometry.rotation !== 0) return null;
 
-  try {
-    const media = page.getMediaBox();
-    if (Math.abs(media.x) > 0.01 || Math.abs(media.y) > 0.01) return null;
-    const maybePage = page as unknown as { getCropBox?: () => { x: number; y: number; width: number; height: number } };
-    const crop = typeof maybePage.getCropBox === 'function' ? maybePage.getCropBox() : null;
-    if (crop) {
-      if (Math.abs(crop.x) > 0.01 || Math.abs(crop.y) > 0.01) return null;
-      if (Math.abs(crop.width - geometry.rawWidth) > 0.5 || Math.abs(crop.height - geometry.rawHeight) > 0.5) return null;
-    }
-  } catch {
-    return null;
-  }
+  // Regiones en coordenadas de usuario PDF, relativas a la caja visible (CropBox).
+  const originX = geometry.originX;
+  const originY = geometry.originY;
 
   const combined = readPageContentBytes(doc, page);
   if (!combined) return null;
@@ -884,10 +915,10 @@ function stripOriginalTextFromPage(
     const rects = edit.stripRegions ?? [edit.stripRegion ?? edit];
     for (const region of rects) {
       regions.push({
-        x0: region.x - padding,
-        x1: region.x + region.width + padding,
-        y0: geometry.rawHeight - (region.y + region.height) - padding,
-        y1: geometry.rawHeight - region.y + padding,
+        x0: originX + region.x - padding,
+        x1: originX + region.x + region.width + padding,
+        y0: originY + geometry.rawHeight - (region.y + region.height) - padding,
+        y1: originY + geometry.rawHeight - region.y + padding,
       });
       ownerByRegion.push(editIndex);
     }
@@ -897,17 +928,22 @@ function stripOriginalTextFromPage(
   if (!filtered || filtered.removed === 0) return null;
 
   const usageByEdit: RegionFontUsage[] = edits.map(() => ({}));
+  const removedByEdit: number[] = edits.map(() => 0);
   filtered.fontsByRegion.forEach((usage, regionIndex) => {
     const owner = ownerByRegion[regionIndex];
     if (owner === undefined || !usage) return;
     const target = usageByEdit[owner]!;
     for (const [font, weight] of Object.entries(usage)) target[font] = (target[font] ?? 0) + weight;
   });
+  filtered.removedByRegion.forEach((count, regionIndex) => {
+    const owner = ownerByRegion[regionIndex];
+    if (owner !== undefined) removedByEdit[owner] = (removedByEdit[owner] ?? 0) + count;
+  });
 
   const newStream = doc.context.flateStream(filtered.bytes);
   const newRef = doc.context.register(newStream);
   page.node.set(PDFName.of('Contents'), newRef);
-  return usageByEdit;
+  return usageByEdit.map((usage, index) => ({ usage, removed: removedByEdit[index] ?? 0 }));
 }
 
 type PdfFontkit = Parameters<PDFDocument['registerFontkit']>[0];
@@ -1068,13 +1104,20 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
     editsByPage.set(edit.pageIndex, list);
   }
   const regionUsageByEdit = new Map<TextEditPayload, RegionFontUsage | undefined>();
+  // Ediciones cuyo texto original sí se quitó del content stream: no necesitan
+  // rectángulo de fondo (taparlo ocultaría líneas, colores o fondos de la página).
+  const strippedEdits = new Set<TextEditPayload>();
   // Páginas en las que sí se pudo quitar el texto original del content stream.
   const strippedPages = new Set<number>();
   for (const [pageIndex, pageEdits] of editsByPage) {
     const page = pages[pageIndex];
-    const usage = page ? stripOriginalTextFromPage(doc, page, pageEdits) : null;
-    if (usage) strippedPages.add(pageIndex);
-    pageEdits.forEach((edit, index) => regionUsageByEdit.set(edit, usage?.[index]));
+    const stripped = page ? stripOriginalTextFromPage(doc, page, pageEdits) : null;
+    if (stripped) strippedPages.add(pageIndex);
+    pageEdits.forEach((edit, index) => {
+      const info = stripped?.[index];
+      regionUsageByEdit.set(edit, info?.usage);
+      if (info && info.removed > 0) strippedEdits.add(edit);
+    });
   }
 
   /** Resuelve una fuente elegida explícitamente del catálogo de Word/Windows y la subsetea al texto. */
@@ -1144,8 +1187,13 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
     //    Se reincrusta tal cual (subset: false): pdf-lib puede corromper al volver a
     //    subsetear una fuente que ya venía subseteada en el PDF original.
     const variant = findVariantFont(fontsOnPage, sourceInfo, bold, italic);
+    // Las fuentes subseteadas del PDF (prefijo ABCDEF+) no se reincrustan tal cual:
+    // pdf-lib/fontkit pueden perder su mapa de glifos y dibujar caracteres basura.
+    // En ese caso se usa la misma fuente instalada en Windows, la equivalente métrica
+    // incluida o la estándar PDF.
     if (
       variant?.fontBytes &&
+      !variant.subset &&
       variant.embedded !== null &&
       (await fontBytesCoverText(variant.fontBytes, edit.text))
     ) {
@@ -1232,6 +1280,8 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
         width: edit.width,
         firstBaselineY: edit.firstBaselineY,
         lineHeightFactor: Math.max(0.5, Math.min(4, Number.isFinite(edit.lineHeightFactor) ? edit.lineHeightFactor : 1.2)),
+        firstLineIndent: edit.firstLineIndent ?? 0,
+        relaxedWrap: edit.relaxedWrap === true && edit.inserted !== true,
       });
 
       top = Math.min(top, layout.top - pad);
@@ -1239,9 +1289,9 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
       left = Math.min(left, edit.x - pad);
       right = Math.max(right, edit.x + edit.width + pad);
 
-      // Tapar el texto original (y cualquier resto que sobresalga por abajo).
+      // Tapar el texto original solo si no se pudo quitar del content stream.
       // Los cuadros nuevos sin fondo no pintan nada detrás del texto.
-      if (edit.transparentBackground !== true) {
+      if (edit.transparentBackground !== true && !strippedEdits.has(edit)) {
         const coverRect = {
           x: left / geometry.width,
           y: top / geometry.height,
@@ -1287,7 +1337,7 @@ export async function applyTextEdits(bytes: Uint8Array, edits: TextEditPayload[]
           );
         }
       }
-    } else {
+    } else if (!strippedEdits.has(edit)) {
       const coverRect = {
         x: left / geometry.width,
         y: top / geometry.height,

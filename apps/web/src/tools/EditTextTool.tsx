@@ -107,6 +107,8 @@ interface EditState {
   strikethrough: boolean;
   align: TextAlign;
   lineHeightFactor: number;
+  /** Sangría original de la primera línea (párrafos a la izquierda). */
+  firstLineIndent: number;
   color: string;
   coverColor: string;
   /** Fondo transparente (cuadros de texto nuevos sin relleno). */
@@ -168,6 +170,7 @@ function makeEdit(block: ExtractedTextBlock): EditState {
     strikethrough: false,
     align: block.align,
     lineHeightFactor: block.lineHeightFactor,
+    firstLineIndent: block.firstLineIndent ?? 0,
     color: block.color.toUpperCase(),
     coverColor: block.coverColor.toUpperCase(),
     transparentBackground: Boolean(block.isNew),
@@ -204,6 +207,7 @@ function makeNewTextBlock(
     bold: false,
     italic: false,
     align: 'left',
+    firstLineIndent: 0,
     color: NEW_TEXT_DEFAULT_COLOR,
     coverColor: '#FFFFFF',
     lines: [],
@@ -388,6 +392,27 @@ function sourceAlignedBox(
   };
 }
 
+/**
+ * Rectángulos ajustados a cada línea original (alrededor de su línea base) para
+ * quitar del content stream solo las órdenes de texto de este bloque. Así no se
+ * borran fórmulas, rótulos u otros textos vecinos que caigan dentro del
+ * rectángulo general del bloque.
+ */
+function lineStripRects(block: ExtractedTextBlock): { x: number; y: number; width: number; height: number }[] {
+  const rects = block.lines
+    .filter((line) => line.width > 0.3)
+    .map((line) => {
+      const pad = Math.max(2, line.fontSize * 0.45);
+      return {
+        x: line.x - 2,
+        y: line.baselineY - pad,
+        width: line.width + 4,
+        height: pad * 2,
+      };
+    });
+  return rects.length > 0 ? rects : [{ x: block.x, y: block.y, width: block.width + 1.5, height: block.height }];
+}
+
 function snippet(text: string, max = 44): string {
   const clean = text.replace(/\s+/g, ' ').trim();
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
@@ -459,6 +484,7 @@ function BlockTextarea({ block, edit, scale, assignRef, onTextChange, onFocus, o
     fontStyle: edit.italic ? 'italic' : 'normal',
     textDecoration: textDecorationFor(edit),
     textAlign: edit.align,
+    textIndent: edit.align === 'left' && edit.firstLineIndent > 0 ? `${edit.firstLineIndent * scale}px` : undefined,
     color: edit.color,
     backgroundColor: edit.transparentBackground ? 'transparent' : edit.coverColor,
     caretColor: 'var(--blue)',
@@ -770,13 +796,14 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
 
   const currentBlocks = blocksByPage[pageIndex] ?? [];
 
-  // Regiones de flujo: párrafos consecutivos con el mismo estilo que se editan
-  // como un solo texto continuo, como en Word.
+  // Las regiones que fusionaban varios bloques en un único texto continuo están
+  // desactivadas: al editar un párrafo se reescribían también párrafos, celdas,
+  // columnas o rótulos vecinos y se perdían márgenes, alineación, negritas
+  // parciales, fondos y saltos de línea. Cada bloque se edita por separado y los
+  // párrafos siguientes se desplazan con el flujo normal.
   const flowRegionsByPage = useMemo(() => {
     const result = new Map<number, FlowRegionsResult>();
-    for (const [key, blocks] of Object.entries(blocksByPage)) {
-      if (blocks.length > 0) result.set(Number(key), buildFlowRegions(blocks));
-    }
+    void buildFlowRegions;
     return result;
   }, [blocksByPage]);
   const regionByBlockId = useMemo(() => {
@@ -1729,10 +1756,14 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
         // el tamaño e interlineado actuales; los textos originales la conservan.
         firstBaselineY: isNew ? block.y + baselineRatio(edit.family, edit.lineHeightFactor) * edit.fontSize : block.firstBaselineY,
         lineHeightFactor: edit.lineHeightFactor,
+        firstLineIndent: isNew || block.isRegion ? 0 : (block.firstLineIndent ?? 0),
+        relaxedWrap: !isNew,
         stripRegion: shifted && raw && !region ? { x: raw.x, y: raw.y, width: raw.width + 1.5, height: raw.height } : undefined,
         stripRegions: region
           ? region.memberRects.map((rect) => ({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }))
-          : undefined,
+          : raw
+            ? lineStripRects(raw)
+            : undefined,
       };
     });
 
@@ -1773,7 +1804,10 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
           height: raw.height,
           firstBaselineY: raw.firstBaselineY + shift,
           lineHeightFactor: raw.lineHeightFactor,
+          firstLineIndent: raw.firstLineIndent ?? 0,
+          relaxedWrap: true,
           stripRegion: { x: raw.x, y: raw.y, width: raw.width + 1.5, height: raw.height },
+          stripRegions: lineStripRects(raw),
           followOnly: true,
         });
       }
@@ -2454,6 +2488,7 @@ function EditTextWorkspace({ file }: { file: CurrentFile }) {
                             fontStyle: display.italic ? 'italic' : 'normal',
                             textDecoration: textDecorationFor(display),
                             textAlign: display.align,
+                            textIndent: display.align === 'left' && display.firstLineIndent > 0 ? `${display.firstLineIndent * pageScale}px` : undefined,
                             color: display.color,
                             backgroundColor: display.transparentBackground ? 'transparent' : display.coverColor,
                           }}

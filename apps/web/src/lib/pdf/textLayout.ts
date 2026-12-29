@@ -47,6 +47,14 @@ export interface TextLayoutInput {
   width: number;
   firstBaselineY: number;
   lineHeightFactor: number;
+  /** Sangría opcional de la primera línea (solo alineación izquierda). */
+  firstLineIndent?: number;
+  /**
+   * Texto original de un PDF: tolera un pequeño exceso de ancho (por diferencias
+   * métricas de la fuente sustituta) antes de partir una línea, para no cambiar
+   * el número de líneas ni desplazar el resto de la página.
+   */
+  relaxedWrap?: boolean;
 }
 
 export interface LaidOutLine {
@@ -79,8 +87,16 @@ function breakLongWord(word: string, font: PDFFont, size: number, maxWidth: numb
   return chunks.length > 0 ? chunks : [''];
 }
 
-function wrapParagraphs(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
-  const safeWidth = Math.max(4, maxWidth);
+function wrapParagraphs(
+  text: string,
+  font: PDFFont,
+  size: number,
+  maxWidth: number,
+  firstLineIndent = 0,
+  tolerance = 1,
+): string[] {
+  const fullWidth = Math.max(4, maxWidth);
+  let pendingIndent = Math.max(0, firstLineIndent);
   const output: string[] = [];
   const paragraphs = text.replace(/\r\n?/g, '\n').split('\n');
 
@@ -88,11 +104,21 @@ function wrapParagraphs(text: string, font: PDFFont, size: number, maxWidth: num
     const normalized = paragraph.replace(/[ \t]+/g, ' ').trim();
     if (!normalized) {
       output.push('');
+      pendingIndent = 0;
+      continue;
+    }
+    // Si la línea cabe (con un margen de tolerancia para fuentes sustitutas), se
+    // conserva entera: así no aparecen saltos de línea nuevos ni se mueve el flujo.
+    const availableFirst = Math.max(4, fullWidth - pendingIndent);
+    if (tolerance > 1 && font.widthOfTextAtSize(normalized, size) <= availableFirst * tolerance) {
+      output.push(normalized);
+      pendingIndent = 0;
       continue;
     }
     const words = normalized.split(' ');
     let current = '';
     for (const word of words) {
+      const safeWidth = Math.max(4, fullWidth - pendingIndent);
       const candidate = current ? `${current} ${word}` : word;
       if (font.widthOfTextAtSize(candidate, size) <= safeWidth) {
         current = candidate;
@@ -101,16 +127,22 @@ function wrapParagraphs(text: string, font: PDFFont, size: number, maxWidth: num
       if (current) {
         output.push(current);
         current = '';
+        pendingIndent = 0;
       }
-      if (font.widthOfTextAtSize(word, size) <= safeWidth) {
+      const nextWidth = Math.max(4, fullWidth - pendingIndent);
+      if (font.widthOfTextAtSize(word, size) <= nextWidth) {
         current = word;
       } else {
-        const chunks = breakLongWord(word, font, size, safeWidth);
+        const chunks = breakLongWord(word, font, size, nextWidth);
         for (let index = 0; index < chunks.length - 1; index += 1) output.push(chunks[index]!);
         current = chunks[chunks.length - 1] ?? '';
+        pendingIndent = 0;
       }
     }
-    if (current || words.length === 0) output.push(current);
+    if (current || words.length === 0) {
+      output.push(current);
+      pendingIndent = 0;
+    }
   }
 
   return output;
@@ -124,7 +156,9 @@ function wrapParagraphs(text: string, font: PDFFont, size: number, maxWidth: num
 export function layoutText(input: TextLayoutInput): TextLayoutResult {
   const size = Math.max(2, input.fontSize);
   const safeText = sanitizeTextForFont(input.text, input.font);
-  const rawLines = wrapParagraphs(safeText, input.font, size, input.width);
+  const indent = input.align === 'left' ? Math.max(0, input.firstLineIndent ?? 0) : 0;
+  const tolerance = input.relaxedWrap ? 1.16 : 1;
+  const rawLines = wrapParagraphs(safeText, input.font, size, input.width, indent, tolerance);
   // Si el texto original terminaba en salto de línea, no generamos una línea vacía extra al final.
   while (rawLines.length > 1 && rawLines[rawLines.length - 1] === '') rawLines.pop();
   const linesToUse = rawLines.length > 0 ? rawLines : [''];
@@ -134,6 +168,7 @@ export function layoutText(input: TextLayoutInput): TextLayoutResult {
     let x = input.x;
     if (input.align === 'center') x = input.x + (input.width - lineWidth) / 2;
     else if (input.align === 'right') x = input.x + input.width - lineWidth;
+    else if (index === 0 && indent > 0) x = input.x + indent;
     return {
       text: lineText,
       x,

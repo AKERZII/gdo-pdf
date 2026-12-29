@@ -24,6 +24,8 @@ export interface ExtractedTextBlock {
   height: number;
   firstBaselineY: number;
   lineHeightFactor: number;
+  /** Sangría de la primera línea respecto al cuerpo del párrafo (solo texto a la izquierda). */
+  firstLineIndent?: number;
   fontSize: number;
   family: FontFamily;
   bold: boolean;
@@ -61,6 +63,8 @@ interface LineAccumulator {
   fontSize: number;
   styleWeights: Map<string, number>;
   primaryFamily: FontFamily;
+  /** Estilo dominante de la línea: no se mezclan estilos distintos en una línea. */
+  styleKey: string;
 }
 
 interface BlockAccumulator {
@@ -71,6 +75,8 @@ interface BlockAccumulator {
   maxY: number;
   lastBaselineY: number;
   lastFontSize: number;
+  /** Borde derecho de la última línea añadida (para detectar final de párrafo). */
+  lastX1: number;
   styleWeights: Map<string, number>;
 }
 
@@ -183,22 +189,31 @@ function sampleBlockPalette(
   }
   const coverColor = toHex(background.r, background.g, background.b);
 
-  // El texto son los píxeles claramente distintos del fondo. Ponderamos por
-  // contraste para quedarnos con el color del núcleo de las letras y no con los
-  // bordes suavizados (antialiasing), que pueden teñirse del fondo.
-  let textCluster: (typeof averages)[number] | null = null;
-  let bestScore = 0;
+  // El texto son los píxeles más alejados del fondo. El núcleo de las letras es
+  // el tono de máxima distancia; los bordes suavizados (antialiasing) se acercan
+  // al fondo y a veces se tiñen, así que no deben decidir el color.
+  let maxDist2 = 0;
   for (const candidate of averages) {
     if (candidate === background) continue;
     const dist2 = distanceSq(candidate, background);
-    if (dist2 < 55 * 55) continue;
-    const score = candidate.count * Math.min(dist2, 400 * 400);
-    if (score > bestScore) {
-      bestScore = score;
-      textCluster = candidate;
-    }
+    if (dist2 > maxDist2) maxDist2 = dist2;
   }
-  const color = textCluster ? toHex(textCluster.r, textCluster.g, textCluster.b) : '#18191B';
+  if (maxDist2 < 55 * 55) return { color: '#18191B', coverColor };
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let sumWeight = 0;
+  for (const candidate of averages) {
+    if (candidate === background) continue;
+    const dist2 = distanceSq(candidate, background);
+    if (dist2 < maxDist2 * 0.72) continue;
+    const weight = candidate.count * dist2;
+    sumR += candidate.r * weight;
+    sumG += candidate.g * weight;
+    sumB += candidate.b * weight;
+    sumWeight += weight;
+  }
+  const color = sumWeight > 0 ? toHex(sumR / sumWeight, sumG / sumWeight, sumB / sumWeight) : '#18191B';
   return { color, coverColor };
 }
 
@@ -233,6 +248,10 @@ export async function extractPageTextBlocks(
     const item = rawItem;
     const rawText = item.str.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
     if (!rawText) continue;
+    // Texto con caracteres de control (fuentes con codificación rota, sin
+    // ToUnicode): si se editara se redibujaría como basura y se perdería el
+    // párrafo legible. Se omite para no ofrecer una edición destructiva.
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd]/.test(item.str)) continue;
     if (item.dir !== 'ltr' && item.dir !== 'rtl') continue;
 
     const itemTransform = item.transform as number[];
@@ -294,8 +313,12 @@ export async function extractPageTextBlocks(
     let target: LineAccumulator | null = null;
     let bestGap = Number.POSITIVE_INFINITY;
 
+    const itemStyle = styleKey(item.family, item.bold, item.italic);
     for (const line of lines) {
       if (Math.abs(line.baselineY - item.baselineY) > tolerance) continue;
+      // Una negrita, cursiva o familia distinta dentro de la misma línea es otro
+      // bloque editable: redibujar todo junto en un solo estilo perdería el formato.
+      if (line.styleKey !== itemStyle) continue;
       const gap = item.x - line.x1;
       const maxGap = Math.max(10, Math.max(item.fontSize, line.fontSize) * 1.7);
       if (gap < -Math.max(2, item.fontSize * 0.45) || gap > maxGap) continue;
@@ -307,7 +330,7 @@ export async function extractPageTextBlocks(
 
     if (!target) {
       const weights = new Map<string, number>();
-      weights.set(styleKey(item.family, item.bold, item.italic), item.text.length);
+      weights.set(itemStyle, item.text.length);
       lines.push({
         text: item.text,
         x0: item.x,
@@ -316,6 +339,7 @@ export async function extractPageTextBlocks(
         fontSize: item.fontSize,
         styleWeights: weights,
         primaryFamily: item.family,
+        styleKey: itemStyle,
       });
       continue;
     }
@@ -332,6 +356,39 @@ export async function extractPageTextBlocks(
     target.styleWeights.set(key, (target.styleWeights.get(key) ?? 0) + item.text.length);
   }
 
+  // 1b) Corregir el estilo de cada línea con la fuente real del content stream.
+  // PDF.js a veces no marca como negrita fuentes Type0 (p. ej. OpenSans-Bold):
+  // sin esto, un encabezado se fusionaría con el texto normal que tiene debajo.
+  if (pdfBytes) {
+    try {
+      const lineRegions = lines.map((line) => {
+        const half = Math.max(2, line.fontSize * 0.42);
+        // Se encoge 0.4 pt el borde derecho: si dos estilos están pegados en la
+        // misma línea, el origen del siguiente no debe caer en esta región.
+        return {
+          x: line.x0 - 0.15,
+          y: line.baselineY - half,
+          width: Math.max(1, line.x1 - line.x0 - 0.25),
+          height: half * 2,
+          pageHeight,
+        };
+      });
+      // Sin padding extra: las líneas de una misma línea base (negrita + normal)
+      // están pegadas y no deben robarse la fuente entre sí.
+      const lineFonts = await resolveBlockSourceFonts(pdfBytes, pageIndex, lineRegions, 0);
+      lines.forEach((line, index) => {
+        const sourceFont = lineFonts[index];
+        if (!sourceFont) return;
+        const corrected = styleKey(sourceFont.family, sourceFont.bold, sourceFont.italic);
+        line.styleWeights = new Map([[corrected, Math.max(1, line.text.length)]]);
+        line.primaryFamily = sourceFont.family;
+        line.styleKey = corrected;
+      });
+    } catch {
+      // Sin fuentes del content stream: se conserva la detección de PDF.js.
+    }
+  }
+
   // 2) Agrupar líneas en bloques (párrafos) por proximidad y alineación.
   lines.sort((a, b) => (Math.abs(a.baselineY - b.baselineY) > 0.5 ? a.baselineY - b.baselineY : a.x0 - b.x0));
   const blocks: BlockAccumulator[] = [];
@@ -344,17 +401,37 @@ export async function extractPageTextBlocks(
     for (const block of blocks) {
       const deltaY = line.baselineY - block.lastBaselineY;
       if (deltaY <= line.fontSize * 0.45) continue;
-      const maxDelta = Math.max(block.lastFontSize, line.fontSize) * 1.95 + 1.5;
+      // Un salto vertical claramente mayor que el interlineado normal separa
+      // párrafos, filas de tabla o celdas: no se funden en un mismo bloque.
+      const maxDelta = Math.max(block.lastFontSize, line.fontSize) * 1.78 + 0.6;
       if (deltaY > maxDelta) continue;
-      // No mezclar títulos grandes con párrafos de otro tamaño.
+      // No mezclar líneas de distinto tamaño (rótulo/valor, título/texto…).
+      if (Math.abs(line.fontSize - block.lastFontSize) > 0.6) continue;
       const sizeRatio = line.fontSize / Math.max(0.1, block.lastFontSize);
-      if (sizeRatio < 0.64 || sizeRatio > 1.56) continue;
 
-      const blockWidth = Math.max(1, block.maxX - block.minX);
-      const overlap = Math.min(line.x1, block.maxX) - Math.max(line.x0, block.minX);
-      const overlapRatio = overlap / Math.min(lineWidth, blockWidth);
-      const leftEdgeClose = Math.abs(line.x0 - block.minX) <= Math.max(7, line.fontSize * 0.6);
-      if (overlapRatio < 0.42 && !leftEdgeClose) continue;
+      const blockStyle = dominantStyle(block.styleWeights);
+      const lineStyle = dominantStyle(line.styleWeights);
+      if (blockStyle.bold !== lineStyle.bold || blockStyle.italic !== lineStyle.italic) continue;
+
+      // La línea debe compartir alguno de los ejes del bloque: borde izquierdo
+      // (párrafo normal), centro (texto centrado) o borde derecho (alineado a la
+      // derecha). Un fragmento suelto (p. ej. una fracción de fórmula) que solo
+      // cae dentro del ancho del bloque no se fusiona con el párrafo.
+      const alignTolerance = Math.max(6, line.fontSize * 0.6);
+      const leftEdgeClose = Math.abs(line.x0 - block.minX) <= alignTolerance;
+      const rightEdgeClose = Math.abs(line.x1 - block.maxX) <= Math.max(4, line.fontSize * 0.5);
+      const blockCenter = (block.minX + block.maxX) / 2;
+      const lineCenter = (line.x0 + line.x1) / 2;
+      const centeredLine = Math.abs(lineCenter - blockCenter) <= Math.max(3, line.fontSize * 0.45);
+      if (!leftEdgeClose && !rightEdgeClose && !centeredLine) continue;
+
+      // Nueva sangría de primera línea: la línea anterior terminó antes del margen
+      // derecho y esta empieza más a la derecha que el cuerpo del párrafo. En texto
+      // centrado los centros coinciden, así que no se parte.
+      const centeredForIndent = Math.abs(lineCenter - blockCenter) <= Math.max(2.5, line.fontSize * 0.35);
+      const indentedStart = line.x0 > block.minX + Math.max(6, line.fontSize * 1.0);
+      const previousShort = block.lastX1 < block.maxX - Math.max(8, line.fontSize * 1.2);
+      if (!centeredForIndent && indentedStart && previousShort) continue;
 
       // Preferimos el bloque inmediatamente anterior (mayor línea base).
       const score = block.lastBaselineY - Math.abs(1 - sizeRatio) * 2;
@@ -375,6 +452,7 @@ export async function extractPageTextBlocks(
         maxY: line.baselineY,
         lastBaselineY: line.baselineY,
         lastFontSize: line.fontSize,
+        lastX1: line.x1,
         styleWeights: weights,
       });
       continue;
@@ -383,6 +461,7 @@ export async function extractPageTextBlocks(
     target.lines.push(line);
     target.minX = Math.min(target.minX, line.x0);
     target.maxX = Math.max(target.maxX, line.x1);
+    target.lastX1 = line.x1;
     target.lastBaselineY = line.baselineY;
     target.lastFontSize = line.fontSize;
     for (const [key, weight] of line.styleWeights) {
@@ -464,6 +543,10 @@ export async function extractPageTextBlocks(
     const palette = pixels
       ? sampleBlockPalette(pixels, sampleScale, { x, y, width, height })
       : { color: '#18191B', coverColor: '#FFFFFF' };
+    // En párrafos con sangría de primera línea, el cuerpo empieza más a la izquierda
+    // que la primera línea; guardarla evita que al redibujar se pierda el margen.
+    const rawFirstLineIndent = align === 'left' && firstLine ? firstLine.x0 - x : 0;
+    const firstLineIndent = rawFirstLineIndent > fontSize * 0.5 ? rawFirstLineIndent : 0;
 
     result.push({
       id: `txt_${pageIndex}_${blockCounter}`,
@@ -476,6 +559,7 @@ export async function extractPageTextBlocks(
       height,
       firstBaselineY,
       lineHeightFactor,
+      firstLineIndent,
       fontSize,
       family: style.family,
       bold: style.bold,
